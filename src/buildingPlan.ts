@@ -1,4 +1,4 @@
-import { isBlockedAtWorld } from './raster'
+import { isBlockedAtWorld, pixelToWorld } from './raster'
 import { createRng, randomRange } from './seed'
 import type { BuildingInstance, CandidateCenter, CandidateResult, RasterWorld } from './types'
 
@@ -9,12 +9,13 @@ export interface BuildingPlanOptions {
   minHeightM: number
   maxHeightM: number
   minCenterDistanceM: number
+  maxRoadDistanceM?: number
 }
 
 export function generateBuildingPlan(
   raster: RasterWorld,
   options: BuildingPlanOptions
-): { candidates: CandidateResult[]; buildings: BuildingInstance[] } {
+): { candidates: CandidateResult[]; buildings: BuildingInstance[]; acceptedBeforeRoadLimit: number } {
   const stepUnits = options.stepM / raster.metersPerUnit
   const sizeUnits = options.buildingSizeM / raster.metersPerUnit
   const minCenterDistanceUnits = options.minCenterDistanceM / raster.metersPerUnit
@@ -55,11 +56,74 @@ export function generateBuildingPlan(
     }
   }
 
-  return { candidates, buildings }
+  const filteredBuildings = options.maxRoadDistanceM != null
+    ? filterBuildingsNearRoads(raster, buildings, options.maxRoadDistanceM)
+    : buildings
+
+  return {
+    candidates,
+    buildings: filteredBuildings,
+    acceptedBeforeRoadLimit: buildings.length,
+  }
 }
 
 function toCenter(raster: RasterWorld, x: number, z: number): CandidateCenter {
   const col = Math.floor((x - raster.minX) / raster.unitsPerPixel)
   const row = Math.floor((z - raster.minZ) / raster.unitsPerPixel)
   return { x, z, col, row }
+}
+
+function filterBuildingsNearRoads(
+  raster: RasterWorld,
+  buildings: BuildingInstance[],
+  maxRoadDistanceM: number
+): BuildingInstance[] {
+  const maxDistanceUnits = maxRoadDistanceM / raster.metersPerUnit
+  const bucketSize = maxDistanceUnits
+  const roadBuckets = new Map<string, Array<{ x: number; z: number }>>()
+
+  for (let row = 0; row < raster.height; row++) {
+    for (let col = 0; col < raster.width; col++) {
+      if (raster.roadMask[row * raster.width + col] !== 1) continue
+      const point = pixelToWorld(raster, col, row)
+      const key = bucketKey(point.x, point.z, raster.minX, raster.minZ, bucketSize)
+      const bucket = roadBuckets.get(key)
+      if (bucket) {
+        bucket.push(point)
+      } else {
+        roadBuckets.set(key, [point])
+      }
+    }
+  }
+
+  const maxDistanceSq = maxDistanceUnits * maxDistanceUnits
+  return buildings.filter((building) => {
+    const baseKey = worldToBucket(building.x, building.z, raster.minX, raster.minZ, bucketSize)
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const bucket = roadBuckets.get(`${baseKey.bx + dx}:${baseKey.bz + dz}`)
+        if (!bucket) continue
+        for (const roadPoint of bucket) {
+          const deltaX = roadPoint.x - building.x
+          const deltaZ = roadPoint.z - building.z
+          if (deltaX * deltaX + deltaZ * deltaZ <= maxDistanceSq) {
+            return true
+          }
+        }
+      }
+    }
+    return false
+  })
+}
+
+function worldToBucket(x: number, z: number, minX: number, minZ: number, bucketSize: number): { bx: number; bz: number } {
+  return {
+    bx: Math.floor((x - minX) / bucketSize),
+    bz: Math.floor((z - minZ) / bucketSize),
+  }
+}
+
+function bucketKey(x: number, z: number, minX: number, minZ: number, bucketSize: number): string {
+  const { bx, bz } = worldToBucket(x, z, minX, minZ, bucketSize)
+  return `${bx}:${bz}`
 }

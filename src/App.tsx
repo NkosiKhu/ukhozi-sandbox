@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { initScene, type SceneControls } from './scene'
+import { DroneGallery } from './ui/DroneGallery'
+import { useDroneCaptures } from './ui/DroneCaptureContext'
+import type { WaypointPosition } from './simulation/types'
 import './App.css'
 
 const DEFAULT_CONTROLS: SceneControls = {
@@ -21,11 +24,24 @@ export default function App() {
   const sceneCanvasRef = useRef<HTMLCanvasElement>(null)
   const [draftControls, setDraftControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const [appliedControls, setAppliedControls] = useState<SceneControls>(DEFAULT_CONTROLS)
+  const { addSnapshot, clearSnapshots } = useDroneCaptures()
+  const mockClientWaypoints: WaypointPosition[] | undefined = undefined
+  // Example override for future client-driven paths:
+  // const mockClientWaypoints: WaypointPosition[] = [
+  //   { x: -40, y: 12, z: -40 },
+  //   { x: 40, y: 12, z: -40 },
+  //   { x: 40, y: 12, z: 40 },
+  //   { x: -40, y: 12, z: 40 },
+  // ]
 
   useEffect(() => {
     if (!sceneCanvasRef.current) return
-    return initScene(sceneCanvasRef.current, appliedControls)
-  }, [appliedControls])
+    clearSnapshots()
+    return initScene(sceneCanvasRef.current, appliedControls, {
+      onSnapshot: addSnapshot,
+      quadcopterWaypoints: mockClientWaypoints,
+    })
+  }, [addSnapshot, appliedControls, clearSnapshots, mockClientWaypoints])
 
   function updateControl<K extends keyof SceneControls>(key: K, value: number) {
     setDraftControls((current) => ({ ...current, [key]: value }))
@@ -66,6 +82,8 @@ export default function App() {
           Apply
         </button>
       </aside>
+
+      <DroneGallery />
     </div>
   )
 }

@@ -93,3 +93,80 @@
   font-weight: 700;
   cursor: pointer;
 }
+
+.drone-gallery {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 20px;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  background: rgba(8, 17, 26, 0.74);
+  backdrop-filter: blur(14px);
+  color: #f3eedf;
+  font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+}
+
+.drone-gallery-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.drone-gallery-header h2 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.drone-gallery-clear {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: #ffd77a;
+  color: #17202a;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.drone-gallery-strip {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.drone-gallery-empty {
+  min-height: 96px;
+  display: flex;
+  align-items: center;
+  color: #b7c8d6;
+  font-size: 0.9rem;
+}
+
+.drone-gallery-card {
+  flex: 0 0 auto;
+  width: 188px;
+  margin: 0;
+}
+
+.drone-gallery-card img {
+  display: block;
+  width: 100%;
+  height: 108px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.drone-gallery-card figcaption {
+  margin-top: 6px;
+  font-size: 0.76rem;
+  color: #b7c8d6;
+}

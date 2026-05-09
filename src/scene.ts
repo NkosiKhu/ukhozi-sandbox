@@ -3,11 +3,24 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { FeatureCollection } from 'geojson'
 import { buildRoadMesh } from './roadMesh'
 import { buildBuildingMesh } from './buildingMesh'
+import { createQuadcopterRenderObjects } from './render/quadcopterRender'
+import type { WaypointPosition } from './simulation/types'
+import { createCameraSensorController } from './sensors/cameraSensor'
+import type { DroneSnapshot } from './sensors/types'
+import type { SimulationTickResult } from './simulation/world'
 import type { RoadFootprintResult } from './types'
 
 const TERRAIN_SIZE = 600
 const TERRAIN_SEGS = 120
 const SUN_POS = new THREE.Vector3(300, 500, -150)
+const DRONE_ALTITUDE_M = 200
+const DRONE_LANE_SPACING_M = 20
+const DRONE_MARGIN_M = 30
+const DRONE_SPEED_MPS = 180
+const SIM_TICK_MS = 500
+const CAPTURE_INTERVAL_SEC = 5
+const CAMERA_FOV_DEG = 60
+const CAMERA_ASPECT = 16 / 9
 
 export interface SceneControls {
   roadWidthM: number
@@ -24,9 +37,26 @@ export interface SceneControls {
   buildingRoadClearanceM: number
 }
 
+export interface SceneRuntimeOptions {
+  onSnapshot?: (snapshot: DroneSnapshot) => void
+  quadcopterWaypoints?: WaypointPosition[]
+}
+
+interface WorkerDoneResult {
+  metersPerUnit: number
+  footprint: RoadFootprintResult
+  buildings: Parameters<typeof buildBuildingMesh>[0]
+  flightPlan: {
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
+    waypoints: WaypointPosition[]
+  } | null
+  snapshot: SimulationTickResult | null
+}
+
 export function initScene(
   canvas: HTMLCanvasElement,
-  controlsState: SceneControls
+  controlsState: SceneControls,
+  runtimeOptions: SceneRuntimeOptions = {}
 ): () => void {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
   renderer.setPixelRatio(window.devicePixelRatio)
@@ -85,6 +115,9 @@ export function initScene(
 
   let disposed = false
   const worker = new Worker(new URL('./worldWorker.ts', import.meta.url), { type: 'module' })
+  let droneCapture: ReturnType<typeof createCameraSensorController> | null = null
+  let droneMesh: THREE.Mesh | null = null
+
   console.log('[world] starting generation')
   fetch('/roads.geojson')
     .then((r) => r.json())
@@ -93,21 +126,24 @@ export function initScene(
       console.log('[world] roads loaded', gj.features.length)
 
       worker.onmessage = (event: MessageEvent<{
-        type: 'phase' | 'done'
+        type: 'phase' | 'done' | 'sim_tick'
         phase?: string
         elapsedMs?: number
         details?: Record<string, number>
-        result?: {
-          metersPerUnit: number
-          footprint: RoadFootprintResult
-          buildings: Parameters<typeof buildBuildingMesh>[0]
-        }
+        result?: WorkerDoneResult
+        snapshot?: SimulationTickResult
       }>) => {
         if (disposed) return
-
         const data = event.data
+
         if (data.type === 'phase') {
           console.log('[world]', data.phase, `${data.elapsedMs?.toFixed(1)}ms`, data.details ?? {})
+          return
+        }
+
+        if (data.type === 'sim_tick') {
+          if (!data.snapshot) return
+          applySimulationSnapshot(data.snapshot)
           return
         }
 
@@ -116,6 +152,7 @@ export function initScene(
         console.log('[world] done', `${data.elapsedMs?.toFixed(1)}ms`, {
           polygons: data.result.footprint.polygons.length,
           buildings: data.result.buildings.length,
+          waypoints: data.result.flightPlan?.waypoints.length ?? 0,
         })
 
         const roadMesh = buildRoadMesh(data.result.footprint, {
@@ -128,6 +165,34 @@ export function initScene(
           new THREE.MeshLambertMaterial({ color: 0xf0c040, side: THREE.DoubleSide })
         ))
         scene.add(buildBuildingMesh(data.result.buildings))
+
+        if (data.result.flightPlan && data.result.flightPlan.waypoints.length > 0) {
+          const renderObjects = createQuadcopterRenderObjects(data.result.flightPlan)
+          droneMesh = renderObjects.droneMesh
+          scene.add(renderObjects.pathLine)
+          scene.add(renderObjects.waypointGroup)
+          scene.add(droneMesh)
+
+          droneCapture = createCameraSensorController(
+            renderer,
+            scene,
+            'quadcopter-camera-1',
+            {
+              fovDeg: CAMERA_FOV_DEG,
+              aspect: CAMERA_ASPECT,
+              captureIntervalSec: CAPTURE_INTERVAL_SEC,
+              orientation: {
+                panDeg: 0,
+                tiltDeg: -90,
+              },
+            },
+            (snapshot) => runtimeOptions.onSnapshot?.(snapshot)
+          )
+        }
+
+        if (data.result.snapshot) {
+          applySimulationSnapshot(data.result.snapshot)
+        }
       }
 
       worker.postMessage({
@@ -144,9 +209,37 @@ export function initScene(
           buildingMinCenterDistanceM: controlsState.buildingMinCenterDistanceM,
           buildingRoadClearanceM: controlsState.buildingRoadClearanceM,
         },
+        simulation: {
+          tickMs: SIM_TICK_MS,
+          quadcopterSpeedMps: DRONE_SPEED_MPS,
+          quadcopterAltitudeM: DRONE_ALTITUDE_M,
+          laneSpacingM: DRONE_LANE_SPACING_M,
+          marginM: DRONE_MARGIN_M,
+          captureIntervalSec: CAPTURE_INTERVAL_SEC,
+          quadcopterWaypoints: runtimeOptions.quadcopterWaypoints,
+        },
         roads: gj,
       })
     })
+
+  function applySimulationSnapshot(snapshot: SimulationTickResult) {
+    if (droneMesh) {
+      droneMesh.position.set(
+        snapshot.agent.position.x,
+        snapshot.agent.position.y,
+        snapshot.agent.position.z
+      )
+    }
+    if (droneCapture) {
+      droneCapture.updatePose({
+        position: snapshot.agent.position,
+        forward: snapshot.agent.forward,
+      })
+      for (const request of snapshot.captureRequests) {
+        droneCapture.captureNow(request.pose)
+      }
+    }
+  }
 
   function onResize() {
     const w = canvas.clientWidth
@@ -168,6 +261,7 @@ export function initScene(
   return () => {
     disposed = true
     worker.terminate()
+    droneCapture?.dispose()
     cancelAnimationFrame(rafId)
     window.removeEventListener('resize', onResize)
     renderer.dispose()
