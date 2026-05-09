@@ -42,3 +42,9 @@
 - The bottleneck is not road rasterization.
 - The bottleneck is the building center pass, specifically the spacing check against previously accepted centers.
 - Next optimization work should focus on reducing or accelerating center-to-center proximity tests.
+
+## Worker checkpoint
+
+- Moved the heavy world-generation passes onto a web worker so the browser main thread can stay responsive.
+- Switched regeneration from live slider drag to an explicit `Apply` step to avoid overlapping long runs.
+- Console timing now confirms the remaining hot path is the building placement spacing logic rather than raster setup.
