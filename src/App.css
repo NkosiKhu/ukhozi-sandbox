@@ -1,0 +1,95 @@
+.app-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.scene-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.control-panel,
+.minimap-panel {
+  position: absolute;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  background: rgba(8, 17, 26, 0.74);
+  backdrop-filter: blur(14px);
+  color: #f3eedf;
+  font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+}
+
+.control-panel {
+  top: 20px;
+  left: 20px;
+  width: min(320px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  padding: 16px 18px;
+  overflow: auto;
+}
+
+.control-panel h1,
+.control-panel section h2 {
+  margin: 0;
+}
+
+.control-panel h1 {
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.control-panel section + section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.control-panel section h2 {
+  margin-bottom: 12px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #b7c8d6;
+}
+
+.range-control {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 10px;
+  margin-bottom: 12px;
+}
+
+.range-control span,
+.range-control strong,
+.minimap-header span {
+  font-size: 0.88rem;
+}
+
+.range-control strong {
+  color: #ffd77a;
+  font-weight: 600;
+}
+
+.range-control input[type="range"] {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.apply-button {
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: #ffd77a;
+  color: #17202a;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
