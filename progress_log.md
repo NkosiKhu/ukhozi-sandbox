@@ -116,3 +116,18 @@
   - quadcopter visuals into `src/render/quadcopterRender.ts`
   - snapshot typing into `src/sensors/types.ts`
 - This leaves the codebase closer to the intended game/simulation-oriented structure.
+
+## Internal command and event scaffolding
+
+- Added an internal `SimulationCommand` model for inbound control:
+  - `spawn_agent`
+  - `set_waypoints`
+  - `set_sensor_orientation`
+- Added an internal simulation event bus for outbound state:
+  - `simulation_ready`
+  - `agent_spawned`
+  - `agent_tick`
+  - `sensor_capture`
+  - `error`
+- Added a transport-free bridge scaffold so the sim can receive commands through one sink and emit events onto one bus before websocket work begins.
+- Refactored the simulation world so `applyCommand(...)` now lives alongside authoritative state and tick progression in `src/simulation/world.ts`.
