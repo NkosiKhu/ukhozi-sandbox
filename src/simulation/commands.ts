@@ -1,12 +1,12 @@
-import type { AgentModality, WaypointPosition } from './types'
+import type { AgentModality, GeoPosition } from './types'
 
 export interface SpawnAgentCommand {
   type: 'spawn_agent'
   agentId?: string
   modality: AgentModality
-  start: WaypointPosition
+  start: GeoPosition
   speed?: number
-  waypoints?: WaypointPosition[]
+  waypoints?: GeoPosition[]
   sensorConfig?: {
     camera?: {
       panDeg?: number
@@ -19,7 +19,7 @@ export interface SpawnAgentCommand {
 export interface SetWaypointsCommand {
   type: 'set_waypoints'
   agentId: string
-  waypoints: WaypointPosition[]
+  waypoints: GeoPosition[]
 }
 
 export interface SetSensorOrientationCommand {

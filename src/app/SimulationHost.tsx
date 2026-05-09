@@ -1,27 +1,28 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { createSimulationBridge, type SimulationBridge } from '../bridge/simulationBridge'
+import { attachMockOrchestrator } from '../orchestrator/MockOrchestrator'
 import { initScene, type SceneControls } from '../scene'
 import { createSimulationEventEmitter, type SimulationEvent } from '../simulation/events'
-import type { WaypointPosition } from '../simulation/types'
 
 interface SimulationHostProps {
   controls: SceneControls
-  quadcopterWaypoints?: WaypointPosition[]
   onBridgeReady?: (bridge: SimulationBridge) => void
   onEvent?: (event: SimulationEvent) => void
 }
 
-export function SimulationHost({ controls, quadcopterWaypoints, onBridgeReady, onEvent }: SimulationHostProps) {
+export function SimulationHost({ controls, onBridgeReady, onEvent }: SimulationHostProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const eventEmitter = useMemo(() => createSimulationEventEmitter(), [])
   const bridge = useMemo(() => createSimulationBridge(eventEmitter), [eventEmitter])
 
   useEffect(() => {
     onBridgeReady?.(bridge)
+    const detachMock = attachMockOrchestrator(eventEmitter, bridge)
     return () => {
+      detachMock()
       bridge.dispose()
     }
-  }, [bridge, onBridgeReady])
+  }, [bridge, eventEmitter, onBridgeReady])
 
   useEffect(() => eventEmitter.subscribe((event) => {
     onEvent?.(event)
@@ -32,9 +33,8 @@ export function SimulationHost({ controls, quadcopterWaypoints, onBridgeReady, o
     return initScene(canvasRef.current, controls, {
       eventEmitter,
       onCommandSinkReady: (sink) => bridge.setCommandSink(sink),
-      quadcopterWaypoints,
     })
-  }, [bridge, controls, eventEmitter, quadcopterWaypoints])
+  }, [bridge, controls, eventEmitter])
 
   return <canvas ref={canvasRef} className="scene-canvas" />
 }

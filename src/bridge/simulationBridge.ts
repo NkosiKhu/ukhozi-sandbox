@@ -10,6 +10,7 @@ export interface SimulationBridge {
 
 export function createSimulationBridge(eventEmitter: SimulationEventEmitter): SimulationBridge {
   let commandSink: ((command: SimulationCommand) => void) | null = null
+  const pendingCommands: SimulationCommand[] = []
   const outboundLog: SimulationEvent[] = []
   const unsubscribe = eventEmitter.subscribe((event) => {
     outboundLog.push(event)
@@ -18,10 +19,14 @@ export function createSimulationBridge(eventEmitter: SimulationEventEmitter): Si
   return {
     setCommandSink(sink) {
       commandSink = sink
+      for (const command of pendingCommands.splice(0, pendingCommands.length)) {
+        commandSink(command)
+      }
     },
     handleInboundCommand(command) {
       if (!commandSink) {
-        throw new Error('Simulation command sink not ready')
+        pendingCommands.push(command)
+        return
       }
       commandSink(command)
     },

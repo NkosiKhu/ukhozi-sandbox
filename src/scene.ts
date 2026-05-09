@@ -3,12 +3,9 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { FeatureCollection } from 'geojson'
 import { buildRoadMesh } from './roadMesh'
 import { buildBuildingMesh } from './buildingMesh'
-import { createQuadcopterRenderObjects } from './render/quadcopterRender'
-import { createCameraSensorController } from './sensors/cameraSensor'
-import type { DroneSnapshot } from './sensors/types'
 import type { SimulationCommand } from './simulation/commands'
 import type { SimulationEventEmitter } from './simulation/events'
-import type { WaypointPosition } from './simulation/types'
+import { createCameraSensorController } from './sensors/cameraSensor'
 import type { SimulationTickResult } from './simulation/world'
 import type { RoadFootprintResult } from './types'
 
@@ -16,11 +13,9 @@ const TERRAIN_SIZE = 600
 const TERRAIN_SEGS = 120
 const SUN_POS = new THREE.Vector3(300, 500, -150)
 const DRONE_ALTITUDE_M = 200
-const DRONE_LANE_SPACING_M = 20
-const DRONE_MARGIN_M = 30
-const DRONE_SPEED_MPS = 180
+const DRONE_SPEED_MPS = 30
 const SIM_TICK_MS = 500
-const CAPTURE_INTERVAL_SEC = 5
+const CAPTURE_INTERVAL_SEC = 1
 const CAMERA_FOV_DEG = 60
 const CAMERA_ASPECT = 16 / 9
 
@@ -42,16 +37,16 @@ export interface SceneControls {
 export interface SceneRuntimeOptions {
   eventEmitter: SimulationEventEmitter
   onCommandSinkReady?: (sink: (command: SimulationCommand) => void) => void
-  quadcopterWaypoints?: WaypointPosition[]
 }
 
 interface WorkerDoneResult {
   metersPerUnit: number
   footprint: RoadFootprintResult
   buildings: Parameters<typeof buildBuildingMesh>[0]
-  flightPlan: {
-    bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
-    waypoints: WaypointPosition[]
+  suggestedSpawn: {
+    lat: number
+    lng: number
+    alt: number
   } | null
   snapshot: SimulationTickResult
 }
@@ -121,6 +116,9 @@ export function initScene(
   let droneCapture: ReturnType<typeof createCameraSensorController> | null = null
   let droneMesh: THREE.Mesh | null = null
   let latestSnapshot: SimulationTickResult | null = null
+  let previousSnapshot: SimulationTickResult | null = null
+  let currentSnapshot: SimulationTickResult | null = null
+  let lastTickReceivedAtMs = 0
 
   console.log('[world] starting generation')
   fetch('/roads.geojson')
@@ -175,7 +173,6 @@ export function initScene(
         console.log('[world] done', `${data.elapsedMs?.toFixed(1)}ms`, {
           polygons: data.result.footprint.polygons.length,
           buildings: data.result.buildings.length,
-          waypoints: data.result.flightPlan?.waypoints.length ?? 0,
         })
 
         const roadMesh = buildRoadMesh(data.result.footprint, {
@@ -189,45 +186,44 @@ export function initScene(
         ))
         scene.add(buildBuildingMesh(data.result.buildings))
 
-        if (data.result.flightPlan && data.result.flightPlan.waypoints.length > 0) {
-          const renderObjects = createQuadcopterRenderObjects(data.result.flightPlan)
-          droneMesh = renderObjects.droneMesh
-          scene.add(renderObjects.pathLine)
-          scene.add(renderObjects.waypointGroup)
-          scene.add(droneMesh)
+        droneMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(1.6, 20, 20),
+          new THREE.MeshStandardMaterial({ color: 0x8de8ff, emissive: 0x114455, metalness: 0.25, roughness: 0.35 })
+        )
+        scene.add(droneMesh)
 
-          droneCapture = createCameraSensorController(
-            renderer,
-            scene,
-            'quadcopter-camera-1',
-            {
-              fovDeg: CAMERA_FOV_DEG,
-              aspect: CAMERA_ASPECT,
-              captureIntervalSec: CAPTURE_INTERVAL_SEC,
-              orientation: {
-                panDeg: 0,
-                tiltDeg: -90,
-              },
+        droneCapture = createCameraSensorController(
+          renderer,
+          scene,
+          'quadcopter-camera-1',
+          {
+            fovDeg: CAMERA_FOV_DEG,
+            aspect: CAMERA_ASPECT,
+            captureIntervalSec: CAPTURE_INTERVAL_SEC,
+            orientation: {
+              panDeg: 0,
+              tiltDeg: -90,
             },
-            (snapshot: DroneSnapshot) => {
-              const agent = latestSnapshot?.agent
-              if (!agent) return
-              runtimeOptions.eventEmitter.emit({
-                type: 'sensor_capture',
-                worldTimeMs: snapshot.timestampMs,
-                agentId: agent.id,
-                sensorId: 'quadcopter-camera-1',
-                sensorType: 'camera',
-                snapshot,
-              })
-            }
-          )
-        }
+          },
+          (snapshot) => {
+            const agent = latestSnapshot?.agent
+            if (!agent) return
+            runtimeOptions.eventEmitter.emit({
+              type: 'sensor_capture',
+              worldTimeMs: snapshot.timestampMs,
+              agentId: agent.id,
+              sensorId: 'quadcopter-camera-1',
+              sensorType: 'camera',
+              snapshot,
+            })
+          }
+        )
 
         applySimulationSnapshot(data.result.snapshot)
         runtimeOptions.eventEmitter.emit({
           type: 'simulation_ready',
           worldTimeMs: data.result.snapshot.worldTimeMs,
+          suggestedSpawn: data.result.suggestedSpawn ?? undefined,
         })
         runtimeOptions.onCommandSinkReady?.((command) => {
           worker.postMessage({ type: 'command', command })
@@ -252,26 +248,21 @@ export function initScene(
           tickMs: SIM_TICK_MS,
           quadcopterSpeedMps: DRONE_SPEED_MPS,
           quadcopterAltitudeM: DRONE_ALTITUDE_M,
-          laneSpacingM: DRONE_LANE_SPACING_M,
-          marginM: DRONE_MARGIN_M,
+          laneSpacingM: 20,
+          marginM: 30,
           captureIntervalSec: CAPTURE_INTERVAL_SEC,
-          quadcopterWaypoints: runtimeOptions.quadcopterWaypoints,
         },
         roads: gj,
       })
     })
 
   function applySimulationSnapshot(snapshot: SimulationTickResult) {
+    previousSnapshot = currentSnapshot
+    currentSnapshot = snapshot
+    lastTickReceivedAtMs = performance.now()
     latestSnapshot = snapshot
     if (!snapshot.agent) return
 
-    if (droneMesh) {
-      droneMesh.position.set(
-        snapshot.agent.position.x,
-        snapshot.agent.position.y,
-        snapshot.agent.position.z
-      )
-    }
     if (droneCapture) {
       droneCapture.updatePose({
         position: snapshot.agent.position,
@@ -297,9 +288,33 @@ export function initScene(
   function animate() {
     rafId = requestAnimationFrame(animate)
     controls.update()
+    applyInterpolatedDronePose()
     renderer.render(scene, camera)
   }
   animate()
+
+  function applyInterpolatedDronePose() {
+    if (!droneMesh || !currentSnapshot?.agent) return
+
+    const previousAgent = previousSnapshot?.agent
+    const currentAgent = currentSnapshot.agent
+    if (!previousAgent) {
+      droneMesh.position.set(
+        currentAgent.position.x,
+        currentAgent.position.y,
+        currentAgent.position.z
+      )
+      return
+    }
+
+    const elapsedMs = performance.now() - lastTickReceivedAtMs
+    const alpha = THREE.MathUtils.clamp(elapsedMs / SIM_TICK_MS, 0, 1)
+    droneMesh.position.set(
+      THREE.MathUtils.lerp(previousAgent.position.x, currentAgent.position.x, alpha),
+      THREE.MathUtils.lerp(previousAgent.position.y, currentAgent.position.y, alpha),
+      THREE.MathUtils.lerp(previousAgent.position.z, currentAgent.position.z, alpha)
+    )
+  }
 
   return () => {
     disposed = true

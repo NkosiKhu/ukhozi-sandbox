@@ -19,7 +19,8 @@ export function generateBuildingPlan(
   const stepUnits = options.stepM / raster.metersPerUnit
   const sizeUnits = options.buildingSizeM / raster.metersPerUnit
   const minCenterDistanceUnits = options.minCenterDistanceM / raster.metersPerUnit
-  const acceptedCenters: CandidateCenter[] = []
+  const minCenterDistanceSq = minCenterDistanceUnits * minCenterDistanceUnits
+  const acceptedCenterBuckets = new Map<string, CandidateCenter[]>()
   const candidates: CandidateResult[] = []
   const buildings: BuildingInstance[] = []
   const rng = createRng(options.seed)
@@ -33,10 +34,20 @@ export function generateBuildingPlan(
       }
 
       let tooClose = false
-      for (const other of acceptedCenters) {
-        if (Math.hypot(other.x - center.x, other.z - center.z) < minCenterDistanceUnits) {
-          tooClose = true
-          break
+      const baseBucket = worldToBucket(center.x, center.z, raster.minX, raster.minZ, minCenterDistanceUnits)
+      for (let dz = -1; dz <= 1 && !tooClose; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const bucket = acceptedCenterBuckets.get(`${baseBucket.bx + dx}:${baseBucket.bz + dz}`)
+          if (!bucket) continue
+          for (const other of bucket) {
+            const deltaX = other.x - center.x
+            const deltaZ = other.z - center.z
+            if (deltaX * deltaX + deltaZ * deltaZ < minCenterDistanceSq) {
+              tooClose = true
+              break
+            }
+          }
+          if (tooClose) break
         }
       }
       if (tooClose) {
@@ -44,7 +55,13 @@ export function generateBuildingPlan(
         continue
       }
 
-      acceptedCenters.push(center)
+      const bucketKeyForCenter = bucketKey(center.x, center.z, raster.minX, raster.minZ, minCenterDistanceUnits)
+      const bucket = acceptedCenterBuckets.get(bucketKeyForCenter)
+      if (bucket) {
+        bucket.push(center)
+      } else {
+        acceptedCenterBuckets.set(bucketKeyForCenter, [center])
+      }
       candidates.push({ center, accepted: true, reason: 'ok' })
       buildings.push({
         x: center.x,

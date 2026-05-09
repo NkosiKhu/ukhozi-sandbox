@@ -4,7 +4,6 @@ import type { SceneControls } from './scene'
 import { DroneGallery } from './ui/DroneGallery'
 import { useDroneCaptures } from './ui/DroneCaptureContext'
 import type { SimulationEvent } from './simulation/events'
-import type { WaypointPosition } from './simulation/types'
 import './App.css'
 
 const DEFAULT_CONTROLS: SceneControls = {
@@ -26,14 +25,6 @@ export default function App() {
   const [draftControls, setDraftControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const [appliedControls, setAppliedControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const { addSnapshot, clearSnapshots } = useDroneCaptures()
-  const mockClientWaypoints: WaypointPosition[] | undefined = undefined
-  // Example override for future client-driven paths:
-  // const mockClientWaypoints: WaypointPosition[] = [
-  //   { x: -40, y: 12, z: -40 },
-  //   { x: 40, y: 12, z: -40 },
-  //   { x: 40, y: 12, z: 40 },
-  //   { x: -40, y: 12, z: 40 },
-  // ]
 
   useEffect(() => {
     clearSnapshots()
@@ -53,7 +44,6 @@ export default function App() {
     <div className="app-shell">
       <SimulationHost
         controls={appliedControls}
-        quadcopterWaypoints={mockClientWaypoints}
         onEvent={handleSimulationEvent}
       />
 

@@ -8,6 +8,12 @@ export interface Vec3 {
   z: number
 }
 
+export interface GeoPosition {
+  lat: number
+  lng: number
+  alt: number
+}
+
 export interface Orientation {
   yaw: number
   pitch: number

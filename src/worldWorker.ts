@@ -3,10 +3,10 @@ import { makeProjector } from './project'
 import { buildRoadFootprint } from './roadFootprint'
 import { createRasterWorld, dilateRoadMask, rasterizeRoads } from './raster'
 import { generateBuildingPlan } from './buildingPlan'
-import { buildSweepFlightPlan, computeBuildingBounds } from './simulation/flightPlan'
-import { createSimulationWorld, type SimulationTickResult, type SimulationWorld } from './simulation/world'
-import type { WaypointPosition } from './simulation/types'
+import { computeBuildingBounds } from './simulation/flightPlan'
 import type { SimulationCommand } from './simulation/commands'
+import { createSimulationWorld, type SimulationTickResult, type SimulationWorld, type WorldCommand } from './simulation/world'
+import type { GeoPosition } from './simulation/types'
 
 interface WorkerControls {
   roadWidthM: number
@@ -28,7 +28,6 @@ interface WorkerSimulationRequest {
   laneSpacingM: number
   marginM: number
   captureIntervalSec: number
-  quadcopterWaypoints?: WaypointPosition[]
 }
 
 type WorkerRequest =
@@ -57,7 +56,7 @@ type WorkerResponse =
         metersPerUnit: number
         footprint: ReturnType<typeof buildRoadFootprint>
         buildings: ReturnType<typeof generateBuildingPlan>['buildings']
-        flightPlan: ReturnType<typeof buildSweepFlightPlan> | null
+        suggestedSpawn: GeoPosition | null
         snapshot: SimulationTickResult
       }
     }
@@ -82,6 +81,7 @@ type WorkerResponse =
 
 let tickTimer: number | null = null
 let simWorld: SimulationWorld | null = null
+let projectToWorld: ((position: GeoPosition) => { x: number; y: number; z: number }) | null = null
 
 const postPhase = (phase: string, elapsedMs: number, details?: Record<string, number>) => {
   self.postMessage({ type: 'phase', phase, elapsedMs, details } satisfies WorkerResponse)
@@ -89,8 +89,21 @@ const postPhase = (phase: string, elapsedMs: number, details?: Record<string, nu
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   if (event.data.type === 'command') {
-    if (!simWorld) return
-    for (const simEvent of simWorld.applyCommand(event.data.command)) {
+    if (!simWorld || !projectToWorld) return
+    let worldCommand: WorldCommand
+    try {
+      worldCommand = translateCommand(event.data.command, projectToWorld)
+    } catch (error) {
+      self.postMessage({
+        type: 'sim_event',
+        event: {
+          type: 'error',
+          message: error instanceof Error ? error.message : 'Failed to translate command',
+        },
+      } satisfies WorkerResponse)
+      return
+    }
+    for (const simEvent of simWorld.applyCommand(worldCommand)) {
       self.postMessage({ type: 'sim_event', event: simEvent } satisfies WorkerResponse)
     }
     return
@@ -115,6 +128,14 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     metersPerUnit: value.metersPerUnit,
     worldSize: value.worldSize,
   }))
+  projectToWorld = (position) => {
+    const world = proj.project(position.lng, position.lat)
+    return {
+      x: world.x,
+      y: position.alt / proj.metersPerUnit,
+      z: world.z,
+    }
+  }
 
   const footprint = timed('roadFootprint', () => buildRoadFootprint(roads, proj, {
     roadWidth: controls.roadWidthM / proj.metersPerUnit,
@@ -155,20 +176,22 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   }))
 
   const bounds = computeBuildingBounds(buildingPlan.buildings)
-  const mockFlightPlan = bounds ? timed('mockFlightPlan', () => buildSweepFlightPlan(bounds, {
-    altitude: simulation.quadcopterAltitudeM / proj.metersPerUnit,
-    laneSpacing: simulation.laneSpacingM / proj.metersPerUnit,
-    margin: simulation.marginM / proj.metersPerUnit,
-  }), (value) => ({
-    waypoints: value.waypoints.length,
-  })) : null
+  const suggestedSpawn = bounds ? (() => {
+    const centerX = (bounds.minX + bounds.maxX) * 0.5
+    const centerZ = (bounds.minZ + bounds.maxZ) * 0.5
+    const geo = proj.unproject(centerX, centerZ)
+    return {
+      lat: geo.lat,
+      lng: geo.lon,
+      alt: simulation.quadcopterAltitudeM,
+    }
+  })() : null
 
   simWorld = createSimulationWorld({
     tickMs: simulation.tickMs,
     worldTimeMs: Date.now(),
     defaults: {
       quadcopterSpeed: simulation.quadcopterSpeedMps / proj.metersPerUnit,
-      mockWaypoints: simulation.quadcopterWaypoints?.map((waypoint) => ({ ...waypoint })) ?? mockFlightPlan?.waypoints ?? [],
       cameraSensorId: 'quadcopter-camera-1',
       cameraCaptureIntervalMs: simulation.captureIntervalSec * 1000,
       cameraOrientation: {
@@ -186,7 +209,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       metersPerUnit: proj.metersPerUnit,
       footprint,
       buildings: buildingPlan.buildings,
-      flightPlan: mockFlightPlan,
+      suggestedSpawn,
       snapshot: initialSnapshot,
     },
   } satisfies WorkerResponse)
@@ -196,6 +219,34 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     const snapshot = simWorld.tick()
     self.postMessage({ type: 'sim_tick', snapshot } satisfies WorkerResponse)
   }, simulation.tickMs)
+}
+
+function translateCommand(
+  command: SimulationCommand,
+  projectToWorld: (position: GeoPosition) => { x: number; y: number; z: number }
+): WorldCommand {
+  switch (command.type) {
+    case 'spawn_agent':
+      if (command.modality !== 'quadcopter') {
+        throw new Error(`Unsupported modality: ${command.modality}`)
+      }
+      return {
+        type: 'spawn_agent',
+        agentId: command.agentId,
+        modality: 'quadcopter',
+        start: projectToWorld(command.start),
+        speed: command.speed,
+        waypoints: command.waypoints?.map(projectToWorld),
+        sensorConfig: command.sensorConfig,
+      }
+    case 'set_waypoints':
+      return {
+        ...command,
+        waypoints: command.waypoints.map(projectToWorld),
+      }
+    case 'set_sensor_orientation':
+      return command
+  }
 }
 
 export {}

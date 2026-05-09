@@ -1,4 +1,3 @@
-import type { SimulationCommand } from './commands'
 import type { WaypointPosition } from './types'
 
 export interface SimulationAgentState {
@@ -22,12 +21,46 @@ export interface SimulationSensorSchedule {
   nextCaptureAtMs: number
 }
 
+export interface WorldSpawnCommand {
+  type: 'spawn_agent'
+  agentId?: string
+  modality: 'quadcopter'
+  start: WaypointPosition
+  speed?: number
+  waypoints?: WaypointPosition[]
+  sensorConfig?: {
+    camera?: {
+      panDeg?: number
+      tiltDeg?: number
+      captureIntervalMs?: number
+    }
+  }
+}
+
+export interface WorldSetWaypointsCommand {
+  type: 'set_waypoints'
+  agentId: string
+  waypoints: WaypointPosition[]
+}
+
+export interface WorldSetSensorOrientationCommand {
+  type: 'set_sensor_orientation'
+  agentId: string
+  sensorId: string
+  panDeg: number
+  tiltDeg: number
+}
+
+export type WorldCommand =
+  | WorldSpawnCommand
+  | WorldSetWaypointsCommand
+  | WorldSetSensorOrientationCommand
+
 export interface SimulationWorldConfig {
   tickMs: number
   worldTimeMs: number
   defaults: {
     quadcopterSpeed: number
-    mockWaypoints: WaypointPosition[]
     cameraSensorId: string
     cameraCaptureIntervalMs: number
     cameraOrientation: {
@@ -58,7 +91,7 @@ export interface SimulationTickResult {
 export interface SimulationWorld {
   getSnapshot(): SimulationTickResult
   tick(): SimulationTickResult
-  applyCommand(command: SimulationCommand): Array<
+  applyCommand(command: WorldCommand): Array<
     | {
         type: 'agent_spawned'
         worldTimeMs: number
@@ -102,7 +135,7 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
         return snapshot()
       }
 
-      advanceQuadcopter(agent, world.waypoints, world.tickMs)
+      advanceQuadcopter(agent, world, world.tickMs)
       world.worldTimeMs += world.tickMs
 
       const captureRequests: SimulationTickResult['captureRequests'] = []
@@ -125,11 +158,8 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
     applyCommand(command) {
       switch (command.type) {
         case 'spawn_agent': {
-          if (command.modality !== 'quadcopter') {
-            return [{ type: 'error', message: `Unsupported modality: ${command.modality}` }]
-          }
           const speed = command.speed ?? config.defaults.quadcopterSpeed
-          const waypoints = command.waypoints?.map((waypoint) => ({ ...waypoint })) ?? config.defaults.mockWaypoints.map((waypoint) => ({ ...waypoint }))
+          const waypoints = command.waypoints?.map((waypoint) => ({ ...waypoint })) ?? []
           const sensorConfig = command.sensorConfig?.camera
           agent = {
             id: command.agentId ?? 'quadcopter-1',
@@ -150,7 +180,7 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
             captureIntervalMs: sensorConfig?.captureIntervalMs ?? config.defaults.cameraCaptureIntervalMs,
             nextCaptureAtMs: world.worldTimeMs + (sensorConfig?.captureIntervalMs ?? config.defaults.cameraCaptureIntervalMs),
           }
-          world.waypoints = waypoints.length > 0 ? waypoints : [{ ...command.start }]
+          world.waypoints = waypoints
           return [{
             type: 'agent_spawned',
             worldTimeMs: world.worldTimeMs,
@@ -180,18 +210,27 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
   }
 }
 
-function advanceQuadcopter(agent: SimulationAgentState, waypoints: WaypointPosition[], tickMs: number): void {
-  if (waypoints.length === 0) return
+function advanceQuadcopter(
+  agent: SimulationAgentState,
+  world: { waypoints: WaypointPosition[] },
+  tickMs: number
+): void {
+  if (world.waypoints.length === 0) return
 
   let remaining = agent.speed * (tickMs / 1000)
-  while (remaining > 0) {
-    const target = waypoints[agent.waypointIndex]
+  while (remaining > 0 && world.waypoints.length > 0) {
+    const target = world.waypoints[agent.waypointIndex]
     const dx = target.x - agent.position.x
     const dy = target.y - agent.position.y
     const dz = target.z - agent.position.z
     const distance = Math.hypot(dx, dy, dz)
     if (distance < 1e-4) {
-      agent.waypointIndex = (agent.waypointIndex + 1) % waypoints.length
+      if (agent.waypointIndex >= world.waypoints.length - 1) {
+        world.waypoints = []
+        agent.waypointIndex = 0
+        return
+      }
+      agent.waypointIndex += 1
       continue
     }
 
@@ -206,7 +245,13 @@ function advanceQuadcopter(agent: SimulationAgentState, waypoints: WaypointPosit
     remaining -= travel
 
     if (travel >= distance - 1e-4) {
-      agent.waypointIndex = (agent.waypointIndex + 1) % waypoints.length
+      if (agent.waypointIndex >= world.waypoints.length - 1) {
+        agent.position = { ...target }
+        world.waypoints = []
+        agent.waypointIndex = 0
+        return
+      }
+      agent.waypointIndex += 1
     }
   }
 }

@@ -1,10 +1,12 @@
 import type { DroneSnapshot } from '../sensors/types'
+import type { GeoPosition } from './types'
 import type { SimulationTickResult } from './world'
 
 export type SimulationEvent =
   | {
       type: 'simulation_ready'
       worldTimeMs: number
+      suggestedSpawn?: GeoPosition
     }
   | {
       type: 'agent_spawned'
