@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { initScene, type SceneControls } from './scene'
+import { useEffect, useState } from 'react'
+import { SimulationHost } from './app/SimulationHost'
+import type { SceneControls } from './scene'
 import { DroneGallery } from './ui/DroneGallery'
 import { useDroneCaptures } from './ui/DroneCaptureContext'
+import type { SimulationEvent } from './simulation/events'
 import type { WaypointPosition } from './simulation/types'
 import './App.css'
 
@@ -21,7 +23,6 @@ const DEFAULT_CONTROLS: SceneControls = {
 }
 
 export default function App() {
-  const sceneCanvasRef = useRef<HTMLCanvasElement>(null)
   const [draftControls, setDraftControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const [appliedControls, setAppliedControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const { addSnapshot, clearSnapshots } = useDroneCaptures()
@@ -35,13 +36,14 @@ export default function App() {
   // ]
 
   useEffect(() => {
-    if (!sceneCanvasRef.current) return
     clearSnapshots()
-    return initScene(sceneCanvasRef.current, appliedControls, {
-      onSnapshot: addSnapshot,
-      quadcopterWaypoints: mockClientWaypoints,
-    })
-  }, [addSnapshot, appliedControls, clearSnapshots, mockClientWaypoints])
+  }, [appliedControls, clearSnapshots])
+
+  function handleSimulationEvent(event: SimulationEvent) {
+    if (event.type === 'sensor_capture') {
+      addSnapshot(event.snapshot)
+    }
+  }
 
   function updateControl<K extends keyof SceneControls>(key: K, value: number) {
     setDraftControls((current) => ({ ...current, [key]: value }))
@@ -49,7 +51,11 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <canvas ref={sceneCanvasRef} className="scene-canvas" />
+      <SimulationHost
+        controls={appliedControls}
+        quadcopterWaypoints={mockClientWaypoints}
+        onEvent={handleSimulationEvent}
+      />
 
       <aside className="control-panel">
         <h1>World Passes</h1>

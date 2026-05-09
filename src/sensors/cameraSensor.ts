@@ -8,8 +8,16 @@ const CAPTURE_HEIGHT = 360
 export interface CameraSensorController {
   sensor: CameraSensor
   camera: THREE.PerspectiveCamera
-  updatePose(pose: { position: WaypointPosition; forward: WaypointPosition | THREE.Vector3 }): void
-  captureNow(pose: { position: WaypointPosition; forward: WaypointPosition | THREE.Vector3 }): void
+  updatePose(pose: {
+    position: WaypointPosition
+    forward: WaypointPosition | THREE.Vector3
+    cameraOrientation?: { panDeg: number; tiltDeg: number }
+  }): void
+  captureNow(pose: {
+    position: WaypointPosition
+    forward: WaypointPosition | THREE.Vector3
+    cameraOrientation?: { panDeg: number; tiltDeg: number }
+  }): void
   dispose(): void
 }
 
@@ -34,11 +42,16 @@ export function createCameraSensorController(
   canvas.height = CAPTURE_HEIGHT
   const context = canvas.getContext('2d')
 
-  const updateCamera = (pose: { position: WaypointPosition; forward: WaypointPosition | THREE.Vector3 }) => {
+  const updateCamera = (pose: {
+    position: WaypointPosition
+    forward: WaypointPosition | THREE.Vector3
+    cameraOrientation?: { panDeg: number; tiltDeg: number }
+  }) => {
     camera.position.set(pose.position.x, pose.position.y, pose.position.z)
 
-    const panRad = THREE.MathUtils.degToRad(config.orientation.panDeg)
-    const tiltRad = THREE.MathUtils.degToRad(config.orientation.tiltDeg)
+    const orientation = pose.cameraOrientation ?? config.orientation
+    const panRad = THREE.MathUtils.degToRad(orientation.panDeg)
+    const tiltRad = THREE.MathUtils.degToRad(orientation.tiltDeg)
     const horizontal = new THREE.Vector3(pose.forward.x, 0, pose.forward.z).normalize()
     const right = new THREE.Vector3(horizontal.z, 0, -horizontal.x).normalize()
     const lookDirection = horizontal.clone()
@@ -55,7 +68,11 @@ export function createCameraSensorController(
     )
   }
 
-  const capture = (pose: { position: WaypointPosition; forward: WaypointPosition | THREE.Vector3 }) => {
+  const capture = (pose: {
+    position: WaypointPosition
+    forward: WaypointPosition | THREE.Vector3
+    cameraOrientation?: { panDeg: number; tiltDeg: number }
+  }) => {
     if (!context) return
     updateCamera(pose)
     const previousTarget = renderer.getRenderTarget()

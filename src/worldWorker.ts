@@ -4,8 +4,9 @@ import { buildRoadFootprint } from './roadFootprint'
 import { createRasterWorld, dilateRoadMask, rasterizeRoads } from './raster'
 import { generateBuildingPlan } from './buildingPlan'
 import { buildSweepFlightPlan, computeBuildingBounds } from './simulation/flightPlan'
-import { createSimulationWorld, type SimulationTickResult } from './simulation/world'
+import { createSimulationWorld, type SimulationTickResult, type SimulationWorld } from './simulation/world'
 import type { WaypointPosition } from './simulation/types'
+import type { SimulationCommand } from './simulation/commands'
 
 interface WorkerControls {
   roadWidthM: number
@@ -30,12 +31,17 @@ interface WorkerSimulationRequest {
   quadcopterWaypoints?: WaypointPosition[]
 }
 
-interface WorkerRequest {
-  type: 'generate'
-  controls: WorkerControls
-  simulation: WorkerSimulationRequest
-  roads: FeatureCollection
-}
+type WorkerRequest =
+  | {
+      type: 'generate'
+      controls: WorkerControls
+      simulation: WorkerSimulationRequest
+      roads: FeatureCollection
+    }
+  | {
+      type: 'command'
+      command: SimulationCommand
+    }
 
 type WorkerResponse =
   | {
@@ -52,22 +58,44 @@ type WorkerResponse =
         footprint: ReturnType<typeof buildRoadFootprint>
         buildings: ReturnType<typeof generateBuildingPlan>['buildings']
         flightPlan: ReturnType<typeof buildSweepFlightPlan> | null
-        snapshot: SimulationTickResult | null
+        snapshot: SimulationTickResult
       }
     }
   | {
       type: 'sim_tick'
       snapshot: SimulationTickResult
     }
+  | {
+      type: 'sim_event'
+      event:
+        | {
+            type: 'agent_spawned'
+            worldTimeMs: number
+            agentId: string
+            modality: 'quadcopter'
+          }
+        | {
+            type: 'error'
+            message: string
+          }
+    }
 
 let tickTimer: number | null = null
+let simWorld: SimulationWorld | null = null
 
 const postPhase = (phase: string, elapsedMs: number, details?: Record<string, number>) => {
   self.postMessage({ type: 'phase', phase, elapsedMs, details } satisfies WorkerResponse)
 }
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
-  if (event.data.type !== 'generate') return
+  if (event.data.type === 'command') {
+    if (!simWorld) return
+    for (const simEvent of simWorld.applyCommand(event.data.command)) {
+      self.postMessage({ type: 'sim_event', event: simEvent } satisfies WorkerResponse)
+    }
+    return
+  }
+
   if (tickTimer != null) {
     clearInterval(tickTimer)
     tickTimer = null
@@ -135,27 +163,22 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     waypoints: value.waypoints.length,
   })) : null
 
-  const activeWaypoints = simulation.quadcopterWaypoints?.map((waypoint) => ({ ...waypoint })) ?? mockFlightPlan?.waypoints ?? []
-  const waypointSource = simulation.quadcopterWaypoints ? 'client_provided' : 'mock_sweep_from_building_bounds'
-
-  const simWorld = activeWaypoints.length > 0 ? createSimulationWorld({
+  simWorld = createSimulationWorld({
     tickMs: simulation.tickMs,
     worldTimeMs: Date.now(),
-    quadcopter: {
-      id: 'quadcopter-1',
-      start: activeWaypoints[0],
-      speed: simulation.quadcopterSpeedMps / proj.metersPerUnit,
-      waypoints: activeWaypoints,
-      waypointSource,
+    defaults: {
+      quadcopterSpeed: simulation.quadcopterSpeedMps / proj.metersPerUnit,
+      mockWaypoints: simulation.quadcopterWaypoints?.map((waypoint) => ({ ...waypoint })) ?? mockFlightPlan?.waypoints ?? [],
+      cameraSensorId: 'quadcopter-camera-1',
+      cameraCaptureIntervalMs: simulation.captureIntervalSec * 1000,
+      cameraOrientation: {
+        panDeg: 0,
+        tiltDeg: -90,
+      },
     },
-    cameraSensor: {
-      id: 'quadcopter-camera-1',
-      captureIntervalMs: simulation.captureIntervalSec * 1000,
-    },
-  }) : null
+  })
 
-  const initialSnapshot = simWorld?.getSnapshot() ?? null
-
+  const initialSnapshot = simWorld.getSnapshot()
   self.postMessage({
     type: 'done',
     elapsedMs: performance.now() - totalStart,
@@ -163,20 +186,16 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       metersPerUnit: proj.metersPerUnit,
       footprint,
       buildings: buildingPlan.buildings,
-      flightPlan: {
-        bounds: mockFlightPlan?.bounds ?? { minX: 0, maxX: 0, minZ: 0, maxZ: 0 },
-        waypoints: activeWaypoints,
-      },
+      flightPlan: mockFlightPlan,
       snapshot: initialSnapshot,
     },
   } satisfies WorkerResponse)
 
-  if (simWorld) {
-    tickTimer = self.setInterval(() => {
-      const snapshot = simWorld.tick()
-      self.postMessage({ type: 'sim_tick', snapshot } satisfies WorkerResponse)
-    }, simulation.tickMs)
-  }
+  tickTimer = self.setInterval(() => {
+    if (!simWorld) return
+    const snapshot = simWorld.tick()
+    self.postMessage({ type: 'sim_tick', snapshot } satisfies WorkerResponse)
+  }, simulation.tickMs)
 }
 
 export {}

@@ -4,9 +4,11 @@ import type { FeatureCollection } from 'geojson'
 import { buildRoadMesh } from './roadMesh'
 import { buildBuildingMesh } from './buildingMesh'
 import { createQuadcopterRenderObjects } from './render/quadcopterRender'
-import type { WaypointPosition } from './simulation/types'
 import { createCameraSensorController } from './sensors/cameraSensor'
 import type { DroneSnapshot } from './sensors/types'
+import type { SimulationCommand } from './simulation/commands'
+import type { SimulationEventEmitter } from './simulation/events'
+import type { WaypointPosition } from './simulation/types'
 import type { SimulationTickResult } from './simulation/world'
 import type { RoadFootprintResult } from './types'
 
@@ -38,7 +40,8 @@ export interface SceneControls {
 }
 
 export interface SceneRuntimeOptions {
-  onSnapshot?: (snapshot: DroneSnapshot) => void
+  eventEmitter: SimulationEventEmitter
+  onCommandSinkReady?: (sink: (command: SimulationCommand) => void) => void
   quadcopterWaypoints?: WaypointPosition[]
 }
 
@@ -50,13 +53,13 @@ interface WorkerDoneResult {
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
     waypoints: WaypointPosition[]
   } | null
-  snapshot: SimulationTickResult | null
+  snapshot: SimulationTickResult
 }
 
 export function initScene(
   canvas: HTMLCanvasElement,
   controlsState: SceneControls,
-  runtimeOptions: SceneRuntimeOptions = {}
+  runtimeOptions: SceneRuntimeOptions
 ): () => void {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
   renderer.setPixelRatio(window.devicePixelRatio)
@@ -117,6 +120,7 @@ export function initScene(
   const worker = new Worker(new URL('./worldWorker.ts', import.meta.url), { type: 'module' })
   let droneCapture: ReturnType<typeof createCameraSensorController> | null = null
   let droneMesh: THREE.Mesh | null = null
+  let latestSnapshot: SimulationTickResult | null = null
 
   console.log('[world] starting generation')
   fetch('/roads.geojson')
@@ -126,12 +130,21 @@ export function initScene(
       console.log('[world] roads loaded', gj.features.length)
 
       worker.onmessage = (event: MessageEvent<{
-        type: 'phase' | 'done' | 'sim_tick'
+        type: 'phase' | 'done' | 'sim_tick' | 'sim_event'
         phase?: string
         elapsedMs?: number
         details?: Record<string, number>
         result?: WorkerDoneResult
         snapshot?: SimulationTickResult
+        event?: {
+          type: 'agent_spawned'
+          worldTimeMs: number
+          agentId: string
+          modality: 'quadcopter'
+        } | {
+          type: 'error'
+          message: string
+        }
       }>) => {
         if (disposed) return
         const data = event.data
@@ -144,6 +157,16 @@ export function initScene(
         if (data.type === 'sim_tick') {
           if (!data.snapshot) return
           applySimulationSnapshot(data.snapshot)
+          runtimeOptions.eventEmitter.emit({
+            type: 'agent_tick',
+            snapshot: data.snapshot,
+          })
+          return
+        }
+
+        if (data.type === 'sim_event') {
+          if (!data.event) return
+          runtimeOptions.eventEmitter.emit(data.event)
           return
         }
 
@@ -186,13 +209,29 @@ export function initScene(
                 tiltDeg: -90,
               },
             },
-            (snapshot) => runtimeOptions.onSnapshot?.(snapshot)
+            (snapshot: DroneSnapshot) => {
+              const agent = latestSnapshot?.agent
+              if (!agent) return
+              runtimeOptions.eventEmitter.emit({
+                type: 'sensor_capture',
+                worldTimeMs: snapshot.timestampMs,
+                agentId: agent.id,
+                sensorId: 'quadcopter-camera-1',
+                sensorType: 'camera',
+                snapshot,
+              })
+            }
           )
         }
 
-        if (data.result.snapshot) {
-          applySimulationSnapshot(data.result.snapshot)
-        }
+        applySimulationSnapshot(data.result.snapshot)
+        runtimeOptions.eventEmitter.emit({
+          type: 'simulation_ready',
+          worldTimeMs: data.result.snapshot.worldTimeMs,
+        })
+        runtimeOptions.onCommandSinkReady?.((command) => {
+          worker.postMessage({ type: 'command', command })
+        })
       }
 
       worker.postMessage({
@@ -223,6 +262,9 @@ export function initScene(
     })
 
   function applySimulationSnapshot(snapshot: SimulationTickResult) {
+    latestSnapshot = snapshot
+    if (!snapshot.agent) return
+
     if (droneMesh) {
       droneMesh.position.set(
         snapshot.agent.position.x,
@@ -234,6 +276,7 @@ export function initScene(
       droneCapture.updatePose({
         position: snapshot.agent.position,
         forward: snapshot.agent.forward,
+        cameraOrientation: snapshot.agent.cameraOrientation,
       })
       for (const request of snapshot.captureRequests) {
         droneCapture.captureNow(request.pose)
