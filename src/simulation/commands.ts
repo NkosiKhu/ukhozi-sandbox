@@ -37,8 +37,21 @@ export interface SetFixedWingControlsCommand {
   throttle?: number
 }
 
+export interface SetDebugMarkerCommand {
+  type: 'set_debug_marker'
+  markerId: string
+  position: {
+    x: number
+    y: number
+    z: number
+  }
+  color?: number
+  radius?: number
+}
+
 export type SimulationCommand =
   | SpawnAgentCommand
   | SetWaypointsCommand
   | SetSensorOrientationCommand
   | SetFixedWingControlsCommand
+  | SetDebugMarkerCommand

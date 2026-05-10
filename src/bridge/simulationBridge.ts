@@ -3,7 +3,7 @@ import type { SimulationEvent, SimulationEventEmitter } from '../simulation/even
 import type { OrchestratorInboundMessage, OrchestratorOutboundMessage } from '../orchestrator/protocol'
 
 export interface SimulationBridge {
-  setCommandSink(sink: (command: SimulationCommand) => void): void
+  setCommandSink(sink: (commands: SimulationCommand[]) => void): void
   handleInboundMessage(message: OrchestratorInboundMessage): void
   mapSimulationEvent(event: SimulationEvent): OrchestratorOutboundMessage
   getOutboundLog(): SimulationEvent[]
@@ -11,7 +11,7 @@ export interface SimulationBridge {
 }
 
 export function createSimulationBridge(eventEmitter: SimulationEventEmitter): SimulationBridge {
-  let commandSink: ((command: SimulationCommand) => void) | null = null
+  let commandSink: ((commands: SimulationCommand[]) => void) | null = null
   const pendingCommands: SimulationCommand[] = []
   const outboundLog: SimulationEvent[] = []
   const unsubscribe = eventEmitter.subscribe((event) => {
@@ -21,17 +21,17 @@ export function createSimulationBridge(eventEmitter: SimulationEventEmitter): Si
   return {
     setCommandSink(sink) {
       commandSink = sink
-      for (const command of pendingCommands.splice(0, pendingCommands.length)) {
-        commandSink(command)
+      if (pendingCommands.length > 0) {
+        commandSink(pendingCommands.splice(0, pendingCommands.length))
       }
     },
     handleInboundMessage(message) {
-      const command = message.command
+      const commands = message.kind === 'simulation_command_batch' ? message.commands : [message.command]
       if (!commandSink) {
-        pendingCommands.push(command)
+        pendingCommands.push(...commands)
         return
       }
-      commandSink(command)
+      commandSink(commands)
     },
     mapSimulationEvent(event) {
       return {

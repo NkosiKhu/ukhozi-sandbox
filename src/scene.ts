@@ -3,11 +3,13 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { FeatureCollection } from 'geojson'
 import { buildRoadMesh } from './roadMesh'
 import { buildBuildingMesh } from './buildingMesh'
+import { createLidarDebugView } from './render/lidarDebug'
 import { createCameraFrustumDebug } from './render/sensorDebug'
 import type { SimulationCommand } from './simulation/commands'
 import type { SimulationEventEmitter } from './simulation/events'
 import { createCameraSensorController } from './sensors/cameraSensor'
-import type { CameraSensorManifest, SensorOrientation } from './sensors/types'
+import { createLidarSensorController } from './sensors/lidarSensor'
+import type { CameraSensorManifest, LidarSensorManifest, SensorManifest, SensorOrientation } from './sensors/types'
 import type { SimulationAgentSnapshot, SimulationTickResult } from './simulation/world'
 import type { RoadFootprintResult } from './types'
 
@@ -18,6 +20,8 @@ const AGENT_ALTITUDE_M = 200
 const QUADCOPTER_SPEED_MPS = 30
 const FIXED_WING_SPEED_MPS = 30
 const SIM_TICK_MS = 500
+const SCENE_LAYER = 0
+const DEBUG_LAYER = 1
 
 export interface SceneControls {
   roadWidthM: number
@@ -36,7 +40,7 @@ export interface SceneControls {
 
 export interface SceneRuntimeOptions {
   eventEmitter: SimulationEventEmitter
-  onCommandSinkReady?: (sink: (command: SimulationCommand) => void) => void
+  onCommandSinkReady?: (sink: (commands: SimulationCommand[]) => void) => void
 }
 
 interface WorkerDoneResult {
@@ -67,6 +71,8 @@ export function initScene(
   const camera = new THREE.PerspectiveCamera(60, canvas.clientWidth / canvas.clientHeight, 0.1, 3000)
   camera.position.set(0, 280, 380)
   camera.lookAt(0, 0, 0)
+  camera.layers.enable(SCENE_LAYER)
+  camera.layers.enable(DEBUG_LAYER)
 
   const controls = new OrbitControls(camera, canvas)
   controls.enableDamping = true
@@ -117,11 +123,17 @@ export function initScene(
   const cameraControllers = new Map<string, ReturnType<typeof createCameraSensorController>>()
   const cameraSensorOwners = new Map<string, string>()
   const cameraDebugs = new Map<string, ReturnType<typeof createCameraFrustumDebug>>()
+  const lidarControllers = new Map<string, ReturnType<typeof createLidarSensorController>>()
+  const lidarDebugs = new Map<string, ReturnType<typeof createLidarDebugView>>()
   const cameraOrientations = new Map<string, SensorOrientation>()
+  const lidarOrientations = new Map<string, SensorOrientation>()
+  const debugMarkers = new Map<string, THREE.Mesh>()
   let targetMarker: THREE.Mesh | null = null
   let previousSnapshot: SimulationTickResult | null = null
   let currentSnapshot: SimulationTickResult | null = null
   let lastTickReceivedAtMs = 0
+  let metersPerUnit = 1
+  let buildingInstances: Parameters<typeof buildBuildingMesh>[0] = []
 
   console.log('[world] starting generation')
   fetch('/roads.geojson')
@@ -175,6 +187,8 @@ export function initScene(
           polygons: data.result.footprint.polygons.length,
           buildings: data.result.buildings.length,
         })
+        metersPerUnit = data.result.metersPerUnit
+        buildingInstances = data.result.buildings
 
         const roadMesh = buildRoadMesh(data.result.footprint, {
           roadLift: controlsState.roadLiftM / data.result.metersPerUnit,
@@ -193,14 +207,26 @@ export function initScene(
           worldTimeMs: data.result.snapshot.worldTimeMs,
           suggestedSpawn: data.result.suggestedSpawn ?? undefined,
         })
-        runtimeOptions.onCommandSinkReady?.((command) => {
-          if (command.type === 'set_sensor_orientation') {
-            cameraOrientations.set(command.sensorId, {
-              panDeg: command.panDeg,
-              tiltDeg: command.tiltDeg,
-            })
+        runtimeOptions.onCommandSinkReady?.((commands) => {
+          for (const command of commands) {
+            if (command.type === 'set_sensor_orientation') {
+              cameraOrientations.set(command.sensorId, {
+                panDeg: command.panDeg,
+                tiltDeg: command.tiltDeg,
+              })
+              lidarOrientations.set(command.sensorId, {
+                panDeg: command.panDeg,
+                tiltDeg: command.tiltDeg,
+              })
+            }
+            if (command.type === 'set_debug_marker') {
+              upsertDebugMarker(command.markerId, command.position, command.color, command.radius)
+            }
           }
-          worker.postMessage({ type: 'command', command })
+          for (const command of commands) {
+            if (command.type === 'set_debug_marker') continue
+            worker.postMessage({ type: 'command', command })
+          }
         })
       }
 
@@ -231,22 +257,38 @@ export function initScene(
       })
     })
 
-  function registerAgentSensors(agentId: string, sensors: import('./sensors/types').SensorManifest[]) {
+  function registerAgentSensors(agentId: string, sensors: SensorManifest[]) {
     for (const sensor of sensors) {
-      if (sensor.type !== 'camera' || cameraControllers.has(sensor.sensorId)) continue
-      const controller = createCameraSensorController(renderer, scene, sensor as CameraSensorManifest)
-      cameraControllers.set(sensor.sensorId, controller)
-      cameraSensorOwners.set(sensor.sensorId, agentId)
-      cameraOrientations.set(sensor.sensorId, { ...sensor.orientation })
-      const debug = createCameraFrustumDebug(controller.camera, {
-        width: canvas.clientWidth,
-        height: canvas.clientHeight,
-      }, {
-        length: 5,
-        color: 0x33e0ff,
-        lineWidth: 2.5,
+      const sceneSensor = convertSensorManifestToSceneUnits(sensor, metersPerUnit)
+      if (sceneSensor.type === 'camera') {
+        if (cameraControllers.has(sceneSensor.sensorId)) continue
+        const controller = createCameraSensorController(renderer, scene, sceneSensor as CameraSensorManifest)
+        cameraControllers.set(sceneSensor.sensorId, controller)
+        cameraSensorOwners.set(sceneSensor.sensorId, agentId)
+        cameraOrientations.set(sceneSensor.sensorId, { ...sceneSensor.orientation })
+        const debug = createCameraFrustumDebug(controller.camera, {
+          width: canvas.clientWidth,
+          height: canvas.clientHeight,
+        }, {
+          length: 5,
+          color: 0x33e0ff,
+          lineWidth: 2.5,
+        })
+        cameraDebugs.set(sceneSensor.sensorId, debug)
+        debug.object.layers.set(DEBUG_LAYER)
+        scene.add(debug.object)
+        continue
+      }
+      if (lidarControllers.has(sceneSensor.sensorId)) continue
+      const controller = createLidarSensorController(sceneSensor as LidarSensorManifest, buildingInstances, {
+        terrainHeight: 0,
+        gridCellSize: 40 / metersPerUnit,
       })
-      cameraDebugs.set(sensor.sensorId, debug)
+      lidarControllers.set(sceneSensor.sensorId, controller)
+      lidarOrientations.set(sceneSensor.sensorId, { ...sceneSensor.orientation })
+      const debug = createLidarDebugView()
+      lidarDebugs.set(sceneSensor.sensorId, debug)
+      debug.setLayer(DEBUG_LAYER)
       scene.add(debug.object)
     }
   }
@@ -263,6 +305,7 @@ export function initScene(
           new THREE.MeshBasicMaterial({ color: 0xff3366 })
         )
         targetMarker.position.set(agent.position.x, 0, agent.position.z)
+        targetMarker.layers.set(DEBUG_LAYER)
         scene.add(targetMarker)
       }
 
@@ -275,26 +318,53 @@ export function initScene(
       }
     }
 
-    for (const request of snapshot.captureRequests) {
-      if (request.sensor.type !== 'camera') continue
-      const controller = cameraControllers.get(request.sensor.sensorId)
-      const agent = findAgentSnapshot(snapshot.agents, request.agentId)
-      if (!controller || !agent) continue
-      cameraOrientations.set(request.sensor.sensorId, { ...request.orientation })
-      const image = controller.captureNow(agent, request.orientation)
-      cameraDebugs.get(request.sensor.sensorId)?.updateFromCamera(controller.camera)
-      if (!image) continue
-      runtimeOptions.eventEmitter.emit({
-        type: 'sensor_capture',
-        worldTimeMs: request.worldTimeMs,
-        agentId: request.agentId,
-        sensorId: request.sensor.sensorId,
-        sensorType: 'camera',
-        orientation: request.orientation,
-        payload: {
-          snapshot: image,
-        },
-      })
+    for (const batch of groupCaptureRequestsByWorldTime(snapshot.captureRequests)) {
+      for (const request of batch) {
+        const agent = findAgentSnapshot(snapshot.agents, request.agentId)
+        if (!agent) continue
+        if (request.sensor.type === 'camera') {
+          const controller = cameraControllers.get(request.sensor.sensorId)
+          if (!controller) continue
+          cameraOrientations.set(request.sensor.sensorId, { ...request.orientation })
+          const image = controller.captureNow(agent, request.orientation)
+          cameraDebugs.get(request.sensor.sensorId)?.updateFromCamera(controller.camera)
+          if (!image) continue
+          runtimeOptions.eventEmitter.emit({
+            type: 'sensor_capture',
+            worldTimeMs: request.worldTimeMs,
+            agentId: request.agentId,
+            sensorId: request.sensor.sensorId,
+            sensorType: 'camera',
+            orientation: request.orientation,
+            payload: {
+              snapshot: image,
+            },
+          })
+          continue
+        }
+        const controller = lidarControllers.get(request.sensor.sensorId)
+        if (!controller) continue
+        lidarOrientations.set(request.sensor.sensorId, { ...request.orientation })
+        const scan = controller.captureNow(agent, request.orientation)
+        lidarDebugs.get(request.sensor.sensorId)?.update({
+          rays: scan.raySegments.map((segment) => ({
+            start: segment.start,
+            end: segment.end,
+          })),
+          hitPoints: scan.hitPointsWorld,
+        })
+        runtimeOptions.eventEmitter.emit({
+          type: 'sensor_capture',
+          worldTimeMs: request.worldTimeMs,
+          agentId: request.agentId,
+          sensorId: request.sensor.sensorId,
+          sensorType: 'lidar',
+          orientation: request.orientation,
+          payload: {
+            points: scan.pointsLocal,
+          },
+        })
+      }
     }
   }
 
@@ -307,6 +377,25 @@ export function initScene(
     mesh.position.set(agent.position.x, agent.position.y, agent.position.z)
     agentMeshes.set(agent.id, mesh)
     scene.add(mesh)
+  }
+
+  function upsertDebugMarker(
+    markerId: string,
+    position: { x: number; y: number; z: number },
+    color = 0xff3366,
+    radius = 2.2
+  ) {
+    let marker = debugMarkers.get(markerId)
+    if (!marker) {
+      marker = new THREE.Mesh(
+        new THREE.SphereGeometry(radius, 16, 16),
+        new THREE.MeshBasicMaterial({ color })
+      )
+      marker.layers.set(DEBUG_LAYER)
+      debugMarkers.set(markerId, marker)
+      scene.add(marker)
+    }
+    marker.position.set(position.x, position.y, position.z)
   }
 
   function onResize() {
@@ -357,6 +446,17 @@ export function initScene(
     worker.terminate()
     for (const controller of cameraControllers.values()) controller.dispose()
     for (const debug of cameraDebugs.values()) debug.dispose()
+    for (const debug of lidarDebugs.values()) debug.dispose()
+    for (const marker of debugMarkers.values()) {
+      scene.remove(marker)
+      marker.geometry.dispose()
+      const material = marker.material
+      if (Array.isArray(material)) {
+        material.forEach((entry) => entry.dispose())
+      } else {
+        material.dispose()
+      }
+    }
     cancelAnimationFrame(rafId)
     window.removeEventListener('resize', onResize)
     renderer.dispose()
@@ -365,4 +465,49 @@ export function initScene(
 
 function findAgentSnapshot(agents: SimulationAgentSnapshot[], agentId: string): SimulationAgentSnapshot | null {
   return agents.find((agent) => agent.id === agentId) ?? null
+}
+
+function groupCaptureRequestsByWorldTime(captureRequests: SimulationTickResult['captureRequests']) {
+  const batches = new Map<number, SimulationTickResult['captureRequests']>()
+  for (const request of captureRequests) {
+    const batch = batches.get(request.worldTimeMs)
+    if (batch) {
+      batch.push(request)
+    } else {
+      batches.set(request.worldTimeMs, [request])
+    }
+  }
+  return [...batches.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, batch]) => batch)
+}
+
+function convertSensorManifestToSceneUnits(sensor: SensorManifest, metersPerUnit: number): SensorManifest {
+  const scale = 1 / metersPerUnit
+  if (sensor.type === 'camera') {
+    return {
+      ...sensor,
+      offset: {
+        x: sensor.offset.x * scale,
+        y: sensor.offset.y * scale,
+        z: sensor.offset.z * scale,
+      },
+      orientation: { ...sensor.orientation },
+      config: { ...sensor.config },
+    }
+  }
+  return {
+    ...sensor,
+    offset: {
+      x: sensor.offset.x * scale,
+      y: sensor.offset.y * scale,
+      z: sensor.offset.z * scale,
+    },
+    orientation: { ...sensor.orientation },
+    config: {
+      ...sensor.config,
+      maxRangeM: sensor.config.maxRangeM * scale,
+      nearPlaneM: sensor.config.nearPlaneM * scale,
+    },
+  }
 }

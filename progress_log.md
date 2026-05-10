@@ -337,3 +337,55 @@
   - one camera sensor
   - orbiting / tracking scenario
 - The new plumbing is in place so LiDAR can be added next without another command/event model rewrite.
+
+## First LiDAR pass
+
+- Added the first LiDAR sensor implementation on top of the new shared sensor runtime.
+- The current LiDAR path is browser-fulfilled rather than worker-fulfilled:
+  - worker remains authoritative for capture scheduling
+  - browser resolves LiDAR scans against the rendered world representation
+- Added a fixed-wing scenario with a co-located nose-mounted LiDAR alongside the camera.
+- The current first-pass LiDAR defaults are intentionally conservative:
+  - `60°` horizontal FOV
+  - `20°` vertical FOV
+  - `24 x 8` beam density
+  - `300 m` max range
+  - `1000 ms` capture interval
+- LiDAR currently mirrors the camera orientation commands in the circle-and-track scenario so both sensors are aimed at the same ground target.
+
+## LiDAR broad phase and debug view
+
+- Implemented a first broad-phase acceleration path for LiDAR using a scene-side spatial grid over building bounds.
+- The current LiDAR capture flow is:
+  - resolve LiDAR pose from the shared sensor pose resolver
+  - query nearby building grid cells inside a range window
+  - cull candidates further by LiDAR sector / FOV
+  - run exact ray-vs-box tests on surviving candidates
+  - fall back to ground-plane hits when appropriate
+- Added local LiDAR visualization for the latest scan:
+  - ray segments
+  - hit points
+- The current debug view is intentionally latest-scan only rather than accumulated history.
+
+## LiDAR event stream and synchronization
+
+- Wired LiDAR into the existing `sensor_capture` event path.
+- LiDAR payloads now stream back to the orchestrator as sensor-local point arrays with authoritative `worldTimeMs`.
+- Updated the orchestrator log summarizer so LiDAR payloads report point counts rather than dumping full arrays.
+- Added support for batched orchestrator command messages so paired camera/LiDAR orientation updates can be sent together.
+- Confirmed from logs that camera and LiDAR captures now share:
+  - the same simulation `worldTimeMs`
+  - the same commanded pan/tilt values
+- This showed that remaining apparent desynchronization was a visualization issue rather than a simulation-timing issue.
+
+## Debug layer separation
+
+- Separated operator/debug visuals from sensor-truth renders using dedicated Three.js layers.
+- The main viewport camera now sees both scene and debug layers.
+- Sensor capture cameras now render the scene layer only.
+- Moved the following onto the debug layer:
+  - camera frustums
+  - LiDAR ray lines
+  - LiDAR hit points
+  - target marker
+- This prevents debug overlays from contaminating captured camera imagery while preserving them for operator inspection.

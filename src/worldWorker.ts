@@ -92,7 +92,7 @@ const postPhase = (phase: string, elapsedMs: number, details?: Record<string, nu
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   if (event.data.type === 'command') {
     if (!simWorld || !projectToWorld) return
-    let worldCommand: WorldCommand
+    let worldCommand: WorldCommand | null
     try {
       worldCommand = translateCommand(event.data.command, projectToWorld)
     } catch (error) {
@@ -105,6 +105,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       } satisfies WorkerResponse)
       return
     }
+    if (!worldCommand) return
     for (const simEvent of simWorld.applyCommand(worldCommand)) {
       self.postMessage({ type: 'sim_event', event: simEvent } satisfies WorkerResponse)
     }
@@ -228,7 +229,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
 function translateCommand(
   command: SimulationCommand,
   projectToWorld: (position: GeoPosition) => { x: number; y: number; z: number }
-): WorldCommand {
+): WorldCommand | null {
   switch (command.type) {
     case 'spawn_agent':
       return {
@@ -252,6 +253,8 @@ function translateCommand(
       return command
     case 'set_fixed_wing_controls':
       return command
+    case 'set_debug_marker':
+      return null
   }
 }
 

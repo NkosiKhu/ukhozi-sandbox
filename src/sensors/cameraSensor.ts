@@ -5,6 +5,7 @@ import type { SimulationAgentSnapshot } from '../simulation/world'
 
 const CAPTURE_WIDTH = 640
 const CAPTURE_HEIGHT = 360
+const SCENE_LAYER = 0
 
 export interface CameraSensorController {
   sensor: CameraSensorManifest
@@ -20,6 +21,8 @@ export function createCameraSensorController(
   sensor: CameraSensorManifest
 ): CameraSensorController {
   const camera = new THREE.PerspectiveCamera(sensor.config.fovDeg, sensor.config.aspect, 0.05, 4000)
+  camera.layers.disableAll()
+  camera.layers.enable(SCENE_LAYER)
   const renderTarget = new THREE.WebGLRenderTarget(CAPTURE_WIDTH, CAPTURE_HEIGHT)
   const pixelBuffer = new Uint8Array(CAPTURE_WIDTH * CAPTURE_HEIGHT * 4)
   const canvas = document.createElement('canvas')

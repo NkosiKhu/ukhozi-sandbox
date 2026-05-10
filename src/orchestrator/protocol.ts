@@ -11,6 +11,10 @@ export interface SimulationCommandMessage {
   command: SimulationCommand
 }
 
-export type OrchestratorInboundMessage = SimulationCommandMessage
-export type OrchestratorOutboundMessage = SimulationEventMessage
+export interface SimulationCommandBatchMessage {
+  kind: 'simulation_command_batch'
+  commands: SimulationCommand[]
+}
 
+export type OrchestratorInboundMessage = SimulationCommandMessage | SimulationCommandBatchMessage
+export type OrchestratorOutboundMessage = SimulationEventMessage
