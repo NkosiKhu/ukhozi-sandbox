@@ -1,6 +1,6 @@
 import type { SimulationCommand } from '../simulation/commands'
 import type { SimulationEvent, SimulationEventEmitter } from '../simulation/events'
-import type { OrchestratorInboundMessage, OrchestratorOutboundMessage } from '../orchestrator/protocol'
+import { isSimulationCommandMessage, type OrchestratorInboundMessage, type OrchestratorOutboundMessage } from '../orchestrator/protocol'
 
 export interface SimulationBridge {
   setCommandSink(sink: (commands: SimulationCommand[]) => void): void
@@ -26,6 +26,7 @@ export function createSimulationBridge(eventEmitter: SimulationEventEmitter): Si
       }
     },
     handleInboundMessage(message) {
+      if (!isSimulationCommandMessage(message)) return
       const commands = message.kind === 'simulation_command_batch' ? message.commands : [message.command]
       if (!commandSink) {
         pendingCommands.push(...commands)

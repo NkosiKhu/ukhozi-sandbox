@@ -442,3 +442,47 @@
 - Added a local-only `set_debug_marker` command path so orchestrator scenarios can place debug balls in the scene without routing marker state through the worker.
 - The second point of interest was moved to approximately `1 km` north of the first as a fallback when not explicitly choosing a populated alternative from world inspection.
 - Switched the active orchestrator scenario to this dual-agent explore mode.
+
+## Stacked building model pass
+
+- Replaced the placeholder cuboid-only building render with a stacked-model realization path.
+- Building generation still keeps the existing deterministic worker-side placement logic for:
+  - center acceptance
+  - spacing
+  - road filtering
+  - target height sampling
+- After that logical pass, each accepted building now gets a deterministic variant assignment:
+  - `skinny`
+  - `jutty`
+- The current chooser is intentionally simple:
+  - deterministic seeded `50 / 50` split
+  - chosen in the worker so reruns stay stable
+- Each building record now carries richer realized data:
+  - stable `buildingId`
+  - target height
+  - realized height
+  - variant
+  - module height
+  - stack count
+- This keeps the realized building list available for later passes such as hazards rather than treating rendering as the only consumer.
+
+## GLB building rendering
+
+- Added runtime loading for:
+  - `public/models/buildings/skinny.glb`
+  - `public/models/buildings/jutty.glb`
+- The scene now waits for both:
+  - road data
+  - building model templates
+  before starting world generation / render hookup.
+- Each GLB is normalized to base-center anchoring, then rendered by vertically stacking instanced copies until the realized height meets or exceeds the logical target.
+- Updated the current `skinny` module height assumption to `21.276 m`.
+- `jutty` remains `10.8 m`.
+
+## Performance note from model swap
+
+- The first `jutty` asset tested at roughly `6000` triangles per repeated module was too heavy for mass-stacked city rendering.
+- A reduced `jutty` asset at roughly `546` triangles is much more appropriate for this use.
+- Current conclusion:
+  - instancing helps, but stack-based city rendering is still strongly affected by per-module triangle count
+  - future optimization should likely focus first on asset simplicity and then on chunking / LOD if needed

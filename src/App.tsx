@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { SimulationHost } from './app/SimulationHost'
+import { FireLab } from './app/FireLab'
 import type { SceneControls } from './scene'
 import { DroneGallery } from './ui/DroneGallery'
 import { useOrchestratorConnection } from './orchestrator/OrchestratorConnectionContext'
@@ -23,6 +24,14 @@ const DEFAULT_CONTROLS: SceneControls = {
 }
 
 export default function App() {
+  if (window.location.pathname === '/fire') {
+    return <FireLab />
+  }
+
+  return <WorldApp />
+}
+
+function WorldApp() {
   const [draftControls, setDraftControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const [appliedControls, setAppliedControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const { addSnapshot, clearSnapshots } = useDroneCaptures()

@@ -2,7 +2,8 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { FeatureCollection } from 'geojson'
 import { buildRoadMesh } from './roadMesh'
-import { buildBuildingMesh } from './buildingMesh'
+import { buildBuildingMesh, loadBuildingModelLibrary } from './buildingMesh'
+import { buildObjectiveRender, loadObjectiveRenderAssets } from './render/objectiveRender'
 import { createLidarDebugView } from './render/lidarDebug'
 import { createCameraFrustumDebug } from './render/sensorDebug'
 import type { SimulationCommand } from './simulation/commands'
@@ -11,7 +12,8 @@ import { createCameraSensorController } from './sensors/cameraSensor'
 import { createLidarSensorController } from './sensors/lidarSensor'
 import type { CameraSensorManifest, LidarSensorManifest, SensorManifest, SensorOrientation } from './sensors/types'
 import type { SimulationAgentSnapshot, SimulationTickResult } from './simulation/world'
-import type { RoadFootprintResult } from './types'
+import type { BuildingInstance, RoadFootprintResult } from './types'
+import type { WorldObjectiveDataset } from './world/objectives'
 
 const TERRAIN_SIZE = 600
 const TERRAIN_SEGS = 120
@@ -46,7 +48,8 @@ export interface SceneRuntimeOptions {
 interface WorkerDoneResult {
   metersPerUnit: number
   footprint: RoadFootprintResult
-  buildings: Parameters<typeof buildBuildingMesh>[0]
+  buildings: BuildingInstance[]
+  objectives: WorldObjectiveDataset
   suggestedSpawn: {
     lat: number
     lng: number
@@ -133,12 +136,17 @@ export function initScene(
   let currentSnapshot: SimulationTickResult | null = null
   let lastTickReceivedAtMs = 0
   let metersPerUnit = 1
-  let buildingInstances: Parameters<typeof buildBuildingMesh>[0] = []
+  let buildingInstances: BuildingInstance[] = []
+  let objectiveRender: ReturnType<typeof buildObjectiveRender> | null = null
+  const sceneStartedAtMs = performance.now()
 
   console.log('[world] starting generation')
-  fetch('/roads.geojson')
-    .then((r) => r.json())
-    .then((gj: FeatureCollection) => {
+  Promise.all([
+    fetch('/roads.geojson').then((r) => r.json() as Promise<FeatureCollection>),
+    loadBuildingModelLibrary(),
+    loadObjectiveRenderAssets(),
+  ])
+    .then(([gj, buildingModelLibrary, objectiveAssets]) => {
       if (disposed) return
       console.log('[world] roads loaded', gj.features.length)
 
@@ -186,6 +194,18 @@ export function initScene(
         console.log('[world] done', `${data.elapsedMs?.toFixed(1)}ms`, {
           polygons: data.result.footprint.polygons.length,
           buildings: data.result.buildings.length,
+          objectives: data.result.objectives.buildingHazards.length
+            + data.result.objectives.roadHazards.length
+            + data.result.objectives.connectivityZones.length
+            + 1,
+        })
+        console.log('[world] definition', {
+          metersPerUnit: data.result.metersPerUnit,
+          buildingCount: data.result.buildings.length,
+          commandCenter: data.result.objectives.commandCenter,
+          buildingHazards: data.result.objectives.buildingHazards,
+          roadHazards: data.result.objectives.roadHazards,
+          connectivityZones: data.result.objectives.connectivityZones,
         })
         metersPerUnit = data.result.metersPerUnit
         buildingInstances = data.result.buildings
@@ -199,13 +219,18 @@ export function initScene(
           roadMesh,
           new THREE.MeshLambertMaterial({ color: 0xf0c040, side: THREE.DoubleSide })
         ))
-        scene.add(buildBuildingMesh(data.result.buildings))
+        scene.add(buildBuildingMesh(data.result.buildings, buildingModelLibrary))
+        objectiveRender = buildObjectiveRender(data.result.objectives, objectiveAssets, data.result.buildings, data.result.metersPerUnit)
+        objectiveRender.object.traverse((object) => object.layers.set(DEBUG_LAYER))
+        scene.add(objectiveRender.object)
 
         applySimulationSnapshot(data.result.snapshot)
         runtimeOptions.eventEmitter.emit({
           type: 'simulation_ready',
           worldTimeMs: data.result.snapshot.worldTimeMs,
           suggestedSpawn: data.result.suggestedSpawn ?? undefined,
+          worldObjectives: data.result.objectives,
+          metersPerUnit: data.result.metersPerUnit,
         })
         runtimeOptions.onCommandSinkReady?.((commands) => {
           for (const command of commands) {
@@ -255,6 +280,9 @@ export function initScene(
         },
         roads: gj,
       })
+    })
+    .catch((error) => {
+      console.error('[world] failed to initialize scene assets', error)
     })
 
   function registerAgentSensors(agentId: string, sensors: SensorManifest[]) {
@@ -415,6 +443,7 @@ export function initScene(
     rafId = requestAnimationFrame(animate)
     controls.update()
     applyInterpolatedAgentPoses()
+    objectiveRender?.update((performance.now() - sceneStartedAtMs) / 1000)
     renderer.render(scene, camera)
   }
   animate()
@@ -447,6 +476,10 @@ export function initScene(
     for (const controller of cameraControllers.values()) controller.dispose()
     for (const debug of cameraDebugs.values()) debug.dispose()
     for (const debug of lidarDebugs.values()) debug.dispose()
+    if (objectiveRender) {
+      scene.remove(objectiveRender.object)
+      objectiveRender.dispose()
+    }
     for (const marker of debugMarkers.values()) {
       scene.remove(marker)
       marker.geometry.dispose()

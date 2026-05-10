@@ -1,5 +1,6 @@
 import type { DroneSnapshot, LidarPoint, SensorManifest, SensorOrientation } from '../sensors/types'
 import type { SimulationTickResult } from './world'
+import type { WorldObjectiveDataset } from '../world/objectives'
 
 export type SimulationEvent =
   | {
@@ -9,7 +10,9 @@ export type SimulationEvent =
         lat: number
         lng: number
         alt: number
-      }
+    }
+      worldObjectives?: WorldObjectiveDataset
+      metersPerUnit?: number
     }
   | {
       type: 'agent_spawned'

@@ -44,12 +44,20 @@ export interface CandidateResult {
   reason: CandidateReason
 }
 
+export type BuildingVariant = 'skinny' | 'jutty'
+
 export interface BuildingInstance {
+  id: string
   x: number
   z: number
   width: number
   depth: number
   height: number
+  targetHeight: number
+  realizedHeight: number
+  variant: BuildingVariant
+  moduleHeight: number
+  stackCount: number
 }
 
 export interface MinimapData {

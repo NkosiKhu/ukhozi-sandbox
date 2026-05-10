@@ -171,6 +171,9 @@ Camera and future LiDAR work should both use this same convention.
 - Keep modality-specific behavior modular, but keep the world authoritative.
 - Do not introduce separate competing agent models outside the simulation runtime.
 - Do not duplicate sensor frame math in new code paths unless it matches the documented contract exactly.
+- During normal frontend iteration, do not run full Vite production builds for every small change.
+  - Prefer no explicit build step and rely on the dev server for runtime feedback.
+  - If a check is needed, prefer `tsc` / type-checking only.
 - If a new sensor type is added, plug it into:
   - the generic sensor manifest
   - per-sensor scheduling

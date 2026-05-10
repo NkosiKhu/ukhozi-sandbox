@@ -5,6 +5,16 @@
   overflow: hidden;
 }
 
+.fire-lab-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at top, rgba(255, 129, 42, 0.16), transparent 34%),
+    linear-gradient(180deg, #12202b 0%, #08111a 100%);
+}
+
 .scene-canvas {
   display: block;
   width: 100%;
@@ -29,6 +39,22 @@
   max-height: calc(100vh - 40px);
   padding: 16px 18px;
   overflow: auto;
+}
+
+.fire-lab-panel {
+  width: min(380px, calc(100vw - 40px));
+}
+
+.fire-lab-panel p {
+  margin: 10px 0 0;
+  color: #b7c8d6;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.fire-lab-panel code {
+  color: #ffd77a;
+  font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
 }
 
 .control-panel h1,

@@ -1,6 +1,11 @@
 import { isBlockedAtWorld, pixelToWorld } from './raster'
 import { createRng, randomRange } from './seed'
-import type { BuildingInstance, CandidateCenter, CandidateResult, RasterWorld } from './types'
+import type { BuildingInstance, BuildingVariant, CandidateCenter, CandidateResult, RasterWorld } from './types'
+
+const BUILDING_MODULE_HEIGHTS_M: Record<BuildingVariant, number> = {
+  skinny: 21.276,
+  jutty: 10.8,
+}
 
 export interface BuildingPlanOptions {
   seed: number
@@ -23,7 +28,9 @@ export function generateBuildingPlan(
   const acceptedCenterBuckets = new Map<string, CandidateCenter[]>()
   const candidates: CandidateResult[] = []
   const buildings: BuildingInstance[] = []
-  const rng = createRng(options.seed)
+  const heightRng = createRng(options.seed)
+  const variantRng = createRng(options.seed ^ 0x9E3779B9)
+  let acceptedBuildingCount = 0
 
   for (let z = raster.minZ + stepUnits * 0.5; z <= raster.maxZ - stepUnits * 0.5; z += stepUnits) {
     for (let x = raster.minX + stepUnits * 0.5; x <= raster.maxX - stepUnits * 0.5; x += stepUnits) {
@@ -63,13 +70,25 @@ export function generateBuildingPlan(
         acceptedCenterBuckets.set(bucketKeyForCenter, [center])
       }
       candidates.push({ center, accepted: true, reason: 'ok' })
+      const targetHeight = randomRange(heightRng, options.minHeightM, options.maxHeightM) / raster.metersPerUnit
+      const variant = variantRng() < 0.5 ? 'jutty' : 'skinny'
+      const moduleHeight = BUILDING_MODULE_HEIGHTS_M[variant] / raster.metersPerUnit
+      const stackCount = Math.max(1, Math.ceil(targetHeight / moduleHeight))
+      const realizedHeight = stackCount * moduleHeight
       buildings.push({
+        id: `building-${acceptedBuildingCount}`,
         x: center.x,
         z: center.z,
         width: sizeUnits,
         depth: sizeUnits,
-        height: randomRange(rng, options.minHeightM, options.maxHeightM) / raster.metersPerUnit,
+        height: realizedHeight,
+        targetHeight,
+        realizedHeight,
+        variant,
+        moduleHeight,
+        stackCount,
       })
+      acceptedBuildingCount += 1
     }
   }
 

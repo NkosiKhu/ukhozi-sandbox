@@ -3,10 +3,14 @@ import { makeProjector } from './project'
 import { buildRoadFootprint } from './roadFootprint'
 import { createRasterWorld, dilateRoadMask, rasterizeRoads } from './raster'
 import { generateBuildingPlan } from './buildingPlan'
-import { computeBuildingBounds } from './simulation/flightPlan'
 import type { SimulationCommand } from './simulation/commands'
 import { createSimulationWorld, type SimulationTickResult, type SimulationWorld, type WorldCommand } from './simulation/world'
 import type { GeoPosition } from './simulation/types'
+import { generateCommandCenter } from './world/commandCenter'
+import { generateConnectivityZones } from './world/connectivityZones'
+import { generateBuildingHazards, generateRoadHazards } from './world/hazards'
+import { DEFAULT_OBJECTIVE_CONFIG, type WorldObjectiveDataset } from './world/objectives'
+import { buildRoadGraph } from './world/roadGraph'
 
 interface WorkerControls {
   roadWidthM: number
@@ -57,6 +61,7 @@ type WorkerResponse =
         metersPerUnit: number
         footprint: ReturnType<typeof buildRoadFootprint>
         buildings: ReturnType<typeof generateBuildingPlan>['buildings']
+        objectives: WorldObjectiveDataset
         suggestedSpawn: GeoPosition | null
         snapshot: SimulationTickResult
       }
@@ -178,17 +183,52 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     buildingsAfterRoadLimit: value.buildings.length,
   }))
 
-  const bounds = computeBuildingBounds(buildingPlan.buildings)
-  const suggestedSpawn = bounds ? (() => {
-    const centerX = (bounds.minX + bounds.maxX) * 0.5
-    const centerZ = (bounds.minZ + bounds.maxZ) * 0.5
-    const geo = proj.unproject(centerX, centerZ)
-    return {
-      lat: geo.lat,
-      lng: geo.lon,
-      alt: simulation.quadcopterAltitudeM,
-    }
-  })() : null
+  const roadGraph = timed('roadGraph', () => buildRoadGraph(roads, proj), (value) => ({
+    nodes: value.nodes.length,
+    edges: value.edges.length,
+  }))
+  const objectiveConfig = DEFAULT_OBJECTIVE_CONFIG
+  const commandCenter = timed('commandCenter', () => generateCommandCenter(roadGraph, proj, controls.seed))
+  const buildingHazards = timed('buildingHazards', () => generateBuildingHazards(
+    buildingPlan.buildings,
+    proj,
+    controls.seed,
+    proj.metersPerUnit,
+    objectiveConfig
+  ), (value) => ({
+    count: value.length,
+  }))
+  const roadHazards = timed('roadHazards', () => generateRoadHazards(
+    roadGraph,
+    proj,
+    commandCenter,
+    buildingHazards,
+    controls.seed,
+    proj.metersPerUnit,
+    objectiveConfig
+  ), (value) => ({
+    count: value.length,
+  }))
+  const connectivityZones = timed('connectivityZones', () => generateConnectivityZones(
+    roadGraph,
+    proj,
+    controls.seed,
+    proj.metersPerUnit,
+    objectiveConfig
+  ), (value) => ({
+    count: value.length,
+  }))
+  const objectives: WorldObjectiveDataset = {
+    commandCenter,
+    buildingHazards,
+    roadHazards,
+    connectivityZones,
+  }
+  const suggestedSpawn = {
+    lat: commandCenter.geoPosition.lat,
+    lng: commandCenter.geoPosition.lng,
+    alt: simulation.quadcopterAltitudeM,
+  }
 
   simWorld = createSimulationWorld({
     tickMs: simulation.tickMs,
@@ -214,6 +254,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       metersPerUnit: proj.metersPerUnit,
       footprint,
       buildings: buildingPlan.buildings,
+      objectives,
       suggestedSpawn,
       snapshot: initialSnapshot,
     },
