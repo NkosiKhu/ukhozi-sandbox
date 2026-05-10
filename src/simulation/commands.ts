@@ -33,7 +33,17 @@ export interface SetSensorOrientationCommand {
   tiltDeg: number
 }
 
+export interface SetFixedWingControlsCommand {
+  type: 'set_fixed_wing_controls'
+  agentId: string
+  aileron?: number
+  elevator?: number
+  rudder?: number
+  throttle?: number
+}
+
 export type SimulationCommand =
   | SpawnAgentCommand
   | SetWaypointsCommand
   | SetSensorOrientationCommand
+  | SetFixedWingControlsCommand

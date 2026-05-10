@@ -32,6 +32,7 @@ export interface SimulationFixedWingState extends SimulationAgentCommonState {
     aileron: number
     elevator: number
     rudder: number
+    throttle: number
   }
 }
 
@@ -77,10 +78,20 @@ export interface WorldSetSensorOrientationCommand {
   tiltDeg: number
 }
 
+export interface WorldSetFixedWingControlsCommand {
+  type: 'set_fixed_wing_controls'
+  agentId: string
+  aileron?: number
+  elevator?: number
+  rudder?: number
+  throttle?: number
+}
+
 export type WorldCommand =
   | WorldSpawnCommand
   | WorldSetWaypointsCommand
   | WorldSetSensorOrientationCommand
+  | WorldSetFixedWingControlsCommand
 
 export interface SimulationWorldConfig {
   tickMs: number
@@ -88,6 +99,13 @@ export interface SimulationWorldConfig {
   defaults: {
     quadcopterSpeed: number
     fixedWingSpeed: number
+    fixedWingMinSpeed: number
+    fixedWingMaxSpeed: number
+    fixedWingRudderTurnRateDegPerSec: number
+    fixedWingAileronRollRateDegPerSec: number
+    fixedWingElevatorPitchRateDegPerSec: number
+    fixedWingBankTurnRateDegPerSec: number
+    fixedWingThrottleAccelPerSec: number
     cameraSensorId: string
     cameraCaptureIntervalMs: number
     cameraOrientation: CameraOrientationState
@@ -162,7 +180,15 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
       if (agent.modality === 'quadcopter') {
         advanceQuadcopter(agent, world, world.tickMs)
       } else {
-        advanceFixedWing(agent, world.tickMs)
+        advanceFixedWing(agent, world.tickMs, {
+          fixedWingRudderTurnRateDegPerSec: config.defaults.fixedWingRudderTurnRateDegPerSec,
+          fixedWingAileronRollRateDegPerSec: config.defaults.fixedWingAileronRollRateDegPerSec,
+          fixedWingElevatorPitchRateDegPerSec: config.defaults.fixedWingElevatorPitchRateDegPerSec,
+          fixedWingBankTurnRateDegPerSec: config.defaults.fixedWingBankTurnRateDegPerSec,
+          fixedWingThrottleAccelPerSec: config.defaults.fixedWingThrottleAccelPerSec,
+          fixedWingMinSpeed: config.defaults.fixedWingMinSpeed,
+          fixedWingMaxSpeed: config.defaults.fixedWingMaxSpeed,
+        })
       }
       world.worldTimeMs += world.tickMs
 
@@ -229,6 +255,7 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
                 aileron: 0,
                 elevator: 0,
                 rudder: 0,
+                throttle: 0,
               },
               cameraOrientation: {
                 panDeg: sensorConfig?.panDeg ?? config.defaults.cameraOrientation.panDeg,
@@ -268,6 +295,19 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
           }
           agent.cameraOrientation.panDeg = command.panDeg
           agent.cameraOrientation.tiltDeg = command.tiltDeg
+          return []
+        }
+        case 'set_fixed_wing_controls': {
+          if (!agent || agent.id !== command.agentId) {
+            return [{ type: 'error', message: `Agent not found: ${command.agentId}` }]
+          }
+          if (agent.modality !== 'fixed_wing') {
+            return [{ type: 'error', message: `Fixed-wing controls not supported for modality: ${agent.modality}` }]
+          }
+          if (command.aileron != null) agent.control.aileron = clamp(command.aileron, -1, 1)
+          if (command.elevator != null) agent.control.elevator = clamp(command.elevator, -1, 1)
+          if (command.rudder != null) agent.control.rudder = clamp(command.rudder, -1, 1)
+          if (command.throttle != null) agent.control.throttle = clamp(command.throttle, -1, 1)
           return []
         }
       }
@@ -321,8 +361,28 @@ function advanceQuadcopter(
   }
 }
 
-function advanceFixedWing(agent: SimulationFixedWingState, tickMs: number): void {
+function advanceFixedWing(
+  agent: SimulationFixedWingState,
+  tickMs: number,
+  config: {
+    fixedWingRudderTurnRateDegPerSec: number
+    fixedWingAileronRollRateDegPerSec: number
+    fixedWingElevatorPitchRateDegPerSec: number
+    fixedWingBankTurnRateDegPerSec: number
+    fixedWingThrottleAccelPerSec: number
+    fixedWingMinSpeed: number
+    fixedWingMaxSpeed: number
+  }
+): void {
   const dt = tickMs / 1000
+  agent.rollDeg += agent.control.aileron * config.fixedWingAileronRollRateDegPerSec * dt
+  agent.pitchDeg += agent.control.elevator * config.fixedWingElevatorPitchRateDegPerSec * dt
+  agent.headingDeg += agent.control.rudder * config.fixedWingRudderTurnRateDegPerSec * dt
+  agent.headingDeg += (agent.rollDeg / 45) * config.fixedWingBankTurnRateDegPerSec * dt
+  agent.speed += agent.control.throttle * config.fixedWingThrottleAccelPerSec * dt
+  agent.speed = clamp(agent.speed, config.fixedWingMinSpeed, config.fixedWingMaxSpeed)
+  agent.rollDeg = clamp(agent.rollDeg, -60, 60)
+  agent.pitchDeg = clamp(agent.pitchDeg, -30, 30)
   const headingRad = (agent.headingDeg * Math.PI) / 180
   const pitchRad = (agent.pitchDeg * Math.PI) / 180
   const cosPitch = Math.cos(pitchRad)
@@ -335,4 +395,8 @@ function advanceFixedWing(agent: SimulationFixedWingState, tickMs: number): void
   agent.position.x += agent.forward.x * distance
   agent.position.y += agent.forward.y * distance
   agent.position.z += agent.forward.z * distance
+}
+
+function clamp(value: number, minValue: number, maxValue: number): number {
+  return Math.max(minValue, Math.min(maxValue, value))
 }

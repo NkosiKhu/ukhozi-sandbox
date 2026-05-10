@@ -60,15 +60,14 @@ export function createCameraSensorController(
     } else {
       agentForward.normalize()
     }
-    const horizontal = agentForward.clone().setY(0)
-    if (horizontal.lengthSq() < 1e-6) {
-      horizontal.copy(defaultForward)
+    let agentRight = worldUp.clone().cross(agentForward)
+    if (agentRight.lengthSq() < 1e-6) {
+      agentRight = new THREE.Vector3(1, 0, 0)
     } else {
-      horizontal.normalize()
+      agentRight.normalize()
     }
-    const agentRight = worldUp.clone().cross(horizontal).normalize()
-    const agentUp = horizontal.clone().cross(agentRight).normalize()
-    const agentBasis = new THREE.Matrix4().makeBasis(agentRight, agentUp, horizontal)
+    const agentUp = agentForward.clone().cross(agentRight).normalize()
+    const agentBasis = new THREE.Matrix4().makeBasis(agentRight, agentUp, agentForward)
     const agentQuaternion = new THREE.Quaternion().setFromRotationMatrix(agentBasis)
     const sensorPosition = new THREE.Vector3(
       pose.position.x,
@@ -80,14 +79,13 @@ export function createCameraSensorController(
     const orientation = pose.cameraOrientation ?? config.orientation
     const panRad = THREE.MathUtils.degToRad(orientation.panDeg)
     const tiltRad = THREE.MathUtils.degToRad(orientation.tiltDeg)
-    const lookDirection = horizontal.clone()
-      .applyAxisAngle(worldUp, panRad)
-      .multiplyScalar(Math.cos(tiltRad))
-      .add(new THREE.Vector3(0, Math.sin(tiltRad), 0))
+    const lookDirection = agentForward.clone()
+      .applyAxisAngle(agentUp, panRad)
+      .applyAxisAngle(agentRight, tiltRad)
       .normalize()
-    const cameraUp = worldUp.clone().projectOnPlane(lookDirection)
+    const cameraUp = agentUp.clone().projectOnPlane(lookDirection)
     if (cameraUp.lengthSq() < 1e-6) {
-      cameraUp.copy(horizontal)
+      cameraUp.copy(agentUp)
     } else {
       cameraUp.normalize()
     }

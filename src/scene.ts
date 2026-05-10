@@ -118,6 +118,7 @@ export function initScene(
   let droneCapture: ReturnType<typeof createCameraSensorController> | null = null
   let cameraDebug: ReturnType<typeof createCameraFrustumDebug> | null = null
   let droneMesh: THREE.Mesh | null = null
+  let targetMarker: THREE.Mesh | null = null
   let latestSnapshot: SimulationTickResult | null = null
   let previousSnapshot: SimulationTickResult | null = null
   let currentSnapshot: SimulationTickResult | null = null
@@ -278,6 +279,15 @@ export function initScene(
     lastTickReceivedAtMs = performance.now()
     latestSnapshot = snapshot
     if (!snapshot.agent) return
+
+    if (!targetMarker && snapshot.agent.modality === 'fixed_wing' && snapshot.agent.id === 'fixed-wing-1') {
+      targetMarker = new THREE.Mesh(
+        new THREE.SphereGeometry(2.2, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0xff3366 })
+      )
+      targetMarker.position.set(snapshot.agent.position.x, 0, snapshot.agent.position.z)
+      scene.add(targetMarker)
+    }
 
     if (droneCapture) {
       droneCapture.updatePose({

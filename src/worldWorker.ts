@@ -194,6 +194,13 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     defaults: {
       quadcopterSpeed: simulation.quadcopterSpeedMps / proj.metersPerUnit,
       fixedWingSpeed: simulation.fixedWingSpeedMps / proj.metersPerUnit,
+      fixedWingMinSpeed: 20 / proj.metersPerUnit,
+      fixedWingMaxSpeed: 60 / proj.metersPerUnit,
+      fixedWingRudderTurnRateDegPerSec: 18,
+      fixedWingAileronRollRateDegPerSec: 35,
+      fixedWingElevatorPitchRateDegPerSec: 18,
+      fixedWingBankTurnRateDegPerSec: 12,
+      fixedWingThrottleAccelPerSec: 8 / proj.metersPerUnit,
       cameraSensorId: 'primary-camera-1',
       cameraCaptureIntervalMs: simulation.captureIntervalSec * 1000,
       cameraOrientation: {
@@ -250,6 +257,8 @@ function translateCommand(
         waypoints: command.waypoints.map(projectToWorld),
       }
     case 'set_sensor_orientation':
+      return command
+    case 'set_fixed_wing_controls':
       return command
   }
 }

@@ -246,3 +246,46 @@
   - fixed-wing heading and camera commands need to remain separate concerns
   - forward/down sensing should be commanded explicitly by the orchestrator
 - After testing, restored the simpler pan/tilt aiming approach and confirmed the current forward/down behavior is acceptable again.
+
+## Fixed-wing control completion
+
+- Promoted fixed-wing controls from placeholder state into real persistent control inputs:
+  - `aileron`
+  - `elevator`
+  - `rudder`
+  - `throttle`
+- These controls are now applied kinematically on every simulation tick rather than as one-shot effects.
+- Added silent clamping for:
+  - control inputs to `[-1, 1]`
+  - fixed-wing speed to a sensible band (`20 m/s` to `60 m/s`)
+- This leaves the fixed-wing path in a usable "fully controllable" state for current testing before moving on to LiDAR.
+
+## Circle-and-track scenario
+
+- Replaced the fixed-wing straight-pass scenario with a new orbiting scenario in the external orchestrator.
+- The current scenario now:
+  - spawns the fixed-wing
+  - applies a persistent left rudder input
+  - increases throttle
+  - captures a fixed ground target directly below the aircraft’s initial position
+  - re-issues camera orientation commands every `1 s` to keep looking at that same point
+- Added a local debug marker in the scene at that target location so the orbiting/pointing relationship is visible.
+
+## Explicit note on camera-frame failure
+
+- The most important failure in this phase was not missing data, but representing orientation frames inconsistently between the browser-side camera sensor and the orchestrator-side aiming logic.
+- We initially had enough raw information to aim the camera:
+  - aircraft position
+  - aircraft forward direction
+  - sensor defaults
+  - pan/tilt commands
+- But the browser-side sensor and the orchestrator were not using the same frame conventions:
+  - the camera sensor was using flattened/world-up heuristics
+  - the orchestrator was solving angles from a different geometric assumption
+- That mismatch caused visible drift when trying to keep the camera locked to a fixed target.
+- The fix was to make both sides use the same aircraft-local frame convention:
+  - start from aircraft forward
+  - derive local right/up
+  - apply pan around local up
+  - apply tilt around local right
+- This was the key lesson from the camera work: having the right positions/orientations conceptually is not enough unless both systems interpret them with the same transform chain.
