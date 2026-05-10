@@ -107,5 +107,24 @@ async function loadVariantTemplate(loader: GLTFLoader, variant: BuildingVariant)
     throw new Error(`Building model "${variant}" contains no meshes`)
   }
 
+  console.log(`[buildings] ${variant} material inspection`, meshes.flatMap((meshTemplate, meshIndex) => {
+    const materials = Array.isArray(meshTemplate.material) ? meshTemplate.material : [meshTemplate.material]
+    return materials.map((material, materialIndex) => {
+      const pbr = material as THREE.MeshStandardMaterial
+      return {
+        meshIndex,
+        materialIndex,
+        type: material.type,
+        name: material.name || '',
+        roughness: 'roughness' in pbr ? pbr.roughness : null,
+        metalness: 'metalness' in pbr ? pbr.metalness : null,
+        envMapIntensity: 'envMapIntensity' in pbr ? pbr.envMapIntensity : null,
+        roughnessMap: 'roughnessMap' in pbr ? Boolean(pbr.roughnessMap) : null,
+        metalnessMap: 'metalnessMap' in pbr ? Boolean(pbr.metalnessMap) : null,
+        normalMap: 'normalMap' in pbr ? Boolean(pbr.normalMap) : null,
+      }
+    })
+  }))
+
   return { sourceHeight, meshes }
 }

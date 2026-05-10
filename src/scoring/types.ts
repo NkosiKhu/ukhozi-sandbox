@@ -55,6 +55,11 @@ export interface ScoringSnapshot {
   lastEvent: ScoreEvent | null
 }
 
+export interface ScoreUpdate {
+  event: ScoreEvent
+  totalPoints: number
+}
+
 export type ScoreListener = (snapshot: ScoringSnapshot) => void
 
 export interface ScoringEngine {

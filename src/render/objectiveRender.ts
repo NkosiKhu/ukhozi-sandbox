@@ -29,6 +29,9 @@ export function buildObjectiveRender(
   metersPerUnit: number
 ): { object: THREE.Group; update(elapsedSeconds: number): void; dispose(): void } {
   const group = new THREE.Group()
+  const worldVisuals = new THREE.Group()
+  const debugVisuals = new THREE.Group()
+  group.add(worldVisuals, debugVisuals)
   const disposables: Array<THREE.BufferGeometry | THREE.Material | Texture> = []
   if (assets.helpTexture) disposables.push(assets.helpTexture)
   disposables.push(
@@ -59,7 +62,7 @@ export function buildObjectiveRender(
     objectives.commandCenter.worldPosition.z
   )
   commandZone.scale.set(zoneColumnRadius, zoneColumnHeight, zoneColumnRadius)
-  group.add(commandZone)
+  debugVisuals.add(commandZone)
 
   const hazardColumnGeometry = new THREE.CylinderGeometry(1, 1, 1, 40, 1, true)
   const hazardColumnMaterial = new THREE.MeshBasicMaterial({
@@ -75,7 +78,7 @@ export function buildObjectiveRender(
     const mesh = new THREE.Mesh(hazardColumnGeometry, hazardColumnMaterial)
     mesh.position.set(x, height * 0.5, z)
     mesh.scale.set(radius, height, radius)
-    group.add(mesh)
+    debugVisuals.add(mesh)
   }
 
   if (objectives.buildingHazards.some((hazard) => hazard.type === 'fire')) {
@@ -87,7 +90,7 @@ export function buildObjectiveRender(
       const plumeRise = Math.max(buildingRise, globalRise)
       const effect = createFireEffect(hazard.worldPosition, plumeRise, metersPerUnit, assets.fireEffect)
       fireEffects.push(effect)
-      group.add(effect.object)
+      worldVisuals.add(effect.object)
       addHazardColumn(hazard.worldPosition.x, hazard.worldPosition.z, zoneColumnRadius, zoneColumnHeight)
     }
   }
@@ -103,7 +106,7 @@ export function buildObjectiveRender(
       mesh.setMatrixAt(index, matrix)
     })
     mesh.instanceMatrix.needsUpdate = true
-    group.add(mesh)
+    worldVisuals.add(mesh)
   }
 
   if (objectives.connectivityZones.length > 0) {
@@ -130,7 +133,7 @@ export function buildObjectiveRender(
       mesh.setMatrixAt(index, matrix)
     })
     mesh.instanceMatrix.needsUpdate = true
-    group.add(mesh)
+    debugVisuals.add(mesh)
   }
 
   if (objectives.buildingHazards.some((hazard) => hazard.type === 'help')) {
@@ -158,7 +161,7 @@ export function buildObjectiveRender(
       addHazardColumn(hazard.worldPosition.x, hazard.worldPosition.z, zoneColumnRadius, zoneColumnHeight)
     })
     mesh.instanceMatrix.needsUpdate = true
-    group.add(mesh)
+    worldVisuals.add(mesh)
   }
 
   return {

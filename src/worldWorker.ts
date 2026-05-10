@@ -10,7 +10,7 @@ import { generateCommandCenter } from './world/commandCenter'
 import { generateConnectivityZones } from './world/connectivityZones'
 import { generateBuildingHazards, generateRoadHazards } from './world/hazards'
 import { DEFAULT_OBJECTIVE_CONFIG, type WorldObjectiveDataset } from './world/objectives'
-import { buildRoadGraph } from './world/roadGraph'
+import { buildRoadGraph, type RoadGraph } from './world/roadGraph'
 
 interface WorkerControls {
   roadWidthM: number
@@ -62,6 +62,7 @@ type WorkerResponse =
         footprint: ReturnType<typeof buildRoadFootprint>
         buildings: ReturnType<typeof generateBuildingPlan>['buildings']
         objectives: WorldObjectiveDataset
+        roadGraph: RoadGraph
         suggestedSpawn: GeoPosition | null
         snapshot: SimulationTickResult
       }
@@ -72,12 +73,12 @@ type WorkerResponse =
     }
   | {
       type: 'sim_event'
-      event:
+          event:
         | {
             type: 'agent_spawned'
             worldTimeMs: number
             agentId: string
-            modality: 'quadcopter' | 'fixed_wing'
+            modality: 'quadcopter' | 'fixed_wing' | 'agv'
             sensors: import('./sensors/types').SensorManifest[]
           }
         | {
@@ -243,6 +244,14 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       fixedWingElevatorPitchRateDegPerSec: 18,
       fixedWingBankTurnRateDegPerSec: 12,
       fixedWingThrottleAccelPerSec: 8 / proj.metersPerUnit,
+      agvMaxForwardSpeed: 17.88 / proj.metersPerUnit,
+      agvMaxReverseSpeed: 4.47 / proj.metersPerUnit,
+      agvAccelerationRate: 3.5 / proj.metersPerUnit,
+      agvCoastDecelerationRate: 1.5 / proj.metersPerUnit,
+      agvBrakeDecelerationRate: 6 / proj.metersPerUnit,
+      agvMaxTurnRateMovingDegPerSec: 35,
+      agvMaxTurnRateStoppedDegPerSec: 12,
+      agvStoppedSpeedEpsilon: 0.1 / proj.metersPerUnit,
     },
   })
 
@@ -255,6 +264,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       footprint,
       buildings: buildingPlan.buildings,
       objectives,
+      roadGraph,
       suggestedSpawn,
       snapshot: initialSnapshot,
     },
@@ -293,6 +303,8 @@ function translateCommand(
     case 'set_sensor_orientation':
       return command
     case 'set_fixed_wing_controls':
+      return command
+    case 'set_agv_controls':
       return command
     case 'set_debug_marker':
       return null

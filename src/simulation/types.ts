@@ -1,4 +1,4 @@
-export type AgentModality = 'fixed_wing' | 'quadcopter'
+export type AgentModality = 'fixed_wing' | 'quadcopter' | 'agv'
 
 export type AgentLifecycle = 'spawned' | 'active' | 'dead'
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { createSimulationBridge, type SimulationBridge } from '../bridge/simulationBridge'
 import { useOrchestratorConnection } from '../orchestrator/OrchestratorConnectionContext'
 import { createScoringEngine } from '../scoring'
+import type { ScoreEvent } from '../scoring/types'
 import { initScene, type SceneControls } from '../scene'
 import { createSimulationEventEmitter, type SimulationEvent } from '../simulation/events'
 
@@ -17,6 +18,7 @@ export function SimulationHost({ controls, onBridgeReady, onEvent }: SimulationH
   const bridge = useMemo(() => createSimulationBridge(eventEmitter), [eventEmitter])
   const scoring = useMemo(() => createScoringEngine(1), [])
   const orchestrator = useOrchestratorConnection()
+  const publishedScoreEventRef = useRef<ScoreEvent | null>(null)
 
   useEffect(() => {
     onBridgeReady?.(bridge)
@@ -36,12 +38,20 @@ export function SimulationHost({ controls, onBridgeReady, onEvent }: SimulationH
       }
     })
     const unsubscribeScoring = scoring.subscribe((snapshot) => {
-      if (!snapshot.lastEvent) return
+      if (!snapshot.lastEvent || snapshot.lastEvent === publishedScoreEventRef.current) return
+      publishedScoreEventRef.current = snapshot.lastEvent
       console.log('[scoring]', snapshot.lastEvent.reason, snapshot.lastEvent.pointsDelta, {
         totalPoints: snapshot.state.totalPoints,
         hazardId: snapshot.lastEvent.hazardId,
         zoneId: snapshot.lastEvent.zoneId,
         agentId: snapshot.lastEvent.agentId,
+      })
+      orchestrator.sendMessage({
+        kind: 'score_update',
+        update: {
+          event: snapshot.lastEvent,
+          totalPoints: snapshot.state.totalPoints,
+        },
       })
     })
     return () => {

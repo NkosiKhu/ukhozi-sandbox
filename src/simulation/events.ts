@@ -1,6 +1,7 @@
 import type { DroneSnapshot, LidarPoint, SensorManifest, SensorOrientation } from '../sensors/types'
 import type { SimulationTickResult } from './world'
 import type { WorldObjectiveDataset } from '../world/objectives'
+import type { RoadGraph } from '../world/roadGraph'
 
 export type SimulationEvent =
   | {
@@ -12,13 +13,14 @@ export type SimulationEvent =
         alt: number
     }
       worldObjectives?: WorldObjectiveDataset
+      roadGraph?: RoadGraph
       metersPerUnit?: number
     }
   | {
       type: 'agent_spawned'
       worldTimeMs: number
       agentId: string
-      modality: 'quadcopter' | 'fixed_wing'
+      modality: 'quadcopter' | 'fixed_wing' | 'agv'
       sensors: SensorManifest[]
     }
   | {

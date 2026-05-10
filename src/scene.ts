@@ -1,6 +1,9 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js'
 import type { FeatureCollection } from 'geojson'
+import { createAgentVisual, loadAgentModelLibrary, type AgentModelLibrary, type AgentVisualInstance } from './agentModels'
+import skyHdrUrl from './assets/qwantani_sunset_puresky_2k.hdr'
 import { buildRoadMesh } from './roadMesh'
 import { buildBuildingMesh, loadBuildingModelLibrary } from './buildingMesh'
 import { buildObjectiveRender, loadObjectiveRenderAssets } from './render/objectiveRender'
@@ -14,16 +17,20 @@ import type { CameraSensorManifest, LidarSensorManifest, SensorManifest, SensorO
 import type { SimulationAgentSnapshot, SimulationTickResult } from './simulation/world'
 import type { BuildingInstance, RoadFootprintResult } from './types'
 import type { WorldObjectiveDataset } from './world/objectives'
+import type { RoadGraph } from './world/roadGraph'
 
 const TERRAIN_SIZE = 600
 const TERRAIN_SEGS = 120
-const SUN_POS = new THREE.Vector3(300, 500, -150)
 const AGENT_ALTITUDE_M = 200
 const QUADCOPTER_SPEED_MPS = 30
 const FIXED_WING_SPEED_MPS = 30
 const SIM_TICK_MS = 500
 const SCENE_LAYER = 0
 const DEBUG_LAYER = 1
+const INTERPOLATE_AGENT_VISUALS = true
+const SHOW_AGENT_FORWARD_DEBUG = false
+const AGENT_FORWARD_DEBUG_LENGTH = 14
+const SHOW_GLB_FORWARD_DEBUG = false
 
 export interface SceneControls {
   roadWidthM: number
@@ -50,6 +57,7 @@ interface WorkerDoneResult {
   footprint: RoadFootprintResult
   buildings: BuildingInstance[]
   objectives: WorldObjectiveDataset
+  roadGraph: RoadGraph
   suggestedSpawn: {
     lat: number
     lng: number
@@ -67,9 +75,20 @@ export function initScene(
   renderer.setPixelRatio(window.devicePixelRatio)
   renderer.setSize(canvas.clientWidth, canvas.clientHeight)
   renderer.setClearColor(0x87ceeb)
+  const pmremGenerator = new THREE.PMREMGenerator(renderer)
+  pmremGenerator.compileEquirectangularShader()
 
   const scene = new THREE.Scene()
   scene.fog = new THREE.FogExp2(0xc9dff0, 0.0008)
+  let environmentRenderTarget: THREE.WebGLRenderTarget | null = null
+  let environmentSourceTexture: THREE.DataTexture | null = null
+
+  const hemisphereLight = new THREE.HemisphereLight(0xdcecff, 0x4f5d3f, 1.35)
+  scene.add(hemisphereLight)
+
+  const keyLight = new THREE.DirectionalLight(0xfff1cf, 1.6)
+  keyLight.position.set(220, 320, 140)
+  scene.add(keyLight)
 
   const camera = new THREE.PerspectiveCamera(60, canvas.clientWidth / canvas.clientHeight, 0.1, 3000)
   camera.position.set(0, 280, 380)
@@ -81,24 +100,19 @@ export function initScene(
   controls.enableDamping = true
   controls.dampingFactor = 0.08
 
-  scene.add(new THREE.AmbientLight(0xddeeff, 0.7))
-  const sunLight = new THREE.DirectionalLight(0xfff4cc, 1.4)
-  sunLight.position.copy(SUN_POS)
-  scene.add(sunLight)
-
-  const sunMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(10, 24, 24),
-    new THREE.MeshBasicMaterial({ color: 0xfffbe8 })
-  )
-  sunMesh.position.copy(SUN_POS)
-  scene.add(sunMesh)
-
-  const coronaMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(22, 24, 24),
-    new THREE.MeshBasicMaterial({ color: 0xffee88, transparent: true, opacity: 0.12, side: THREE.BackSide })
-  )
-  coronaMesh.position.copy(SUN_POS)
-  scene.add(coronaMesh)
+  new RGBELoader().load(skyHdrUrl, (texture) => {
+    if (disposed) {
+      texture.dispose()
+      return
+    }
+    environmentSourceTexture = texture
+    environmentRenderTarget = pmremGenerator.fromEquirectangular(texture)
+    scene.environment = environmentRenderTarget.texture
+    scene.background = environmentRenderTarget.texture
+    scene.backgroundBlurriness = 0.08
+    scene.backgroundIntensity = 0.9
+    scene.environmentIntensity = 0.9
+  })
 
   const terrainGeometry = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEGS, TERRAIN_SEGS)
   terrainGeometry.rotateX(-Math.PI / 2)
@@ -108,8 +122,6 @@ export function initScene(
   terrainGeometry.computeVertexNormals()
   scene.add(new THREE.Mesh(terrainGeometry, new THREE.MeshLambertMaterial({
     color: 0x4a7c59,
-    transparent: true,
-    opacity: 0.72,
   })))
 
   function terrainY(x: number, z: number): number {
@@ -122,7 +134,9 @@ export function initScene(
 
   let disposed = false
   const worker = new Worker(new URL('./worldWorker.ts', import.meta.url), { type: 'module' })
-  const agentMeshes = new Map<string, THREE.Mesh>()
+  const agentVisuals = new Map<string, AgentVisualInstance>()
+  const agentForwardDebugs = new Map<string, THREE.ArrowHelper>()
+  const glbForwardDebugs = new Map<string, THREE.ArrowHelper>()
   const cameraControllers = new Map<string, ReturnType<typeof createCameraSensorController>>()
   const cameraSensorOwners = new Map<string, string>()
   const cameraDebugs = new Map<string, ReturnType<typeof createCameraFrustumDebug>>()
@@ -137,17 +151,21 @@ export function initScene(
   let lastTickReceivedAtMs = 0
   let metersPerUnit = 1
   let buildingInstances: BuildingInstance[] = []
+  let agentModelLibrary: AgentModelLibrary | null = null
   let objectiveRender: ReturnType<typeof buildObjectiveRender> | null = null
   const sceneStartedAtMs = performance.now()
+  let previousFrameAtMs = performance.now()
 
   console.log('[world] starting generation')
   Promise.all([
     fetch('/roads.geojson').then((r) => r.json() as Promise<FeatureCollection>),
+    loadAgentModelLibrary(),
     loadBuildingModelLibrary(),
     loadObjectiveRenderAssets(),
   ])
-    .then(([gj, buildingModelLibrary, objectiveAssets]) => {
+    .then(([gj, loadedAgentModelLibrary, buildingModelLibrary, objectiveAssets]) => {
       if (disposed) return
+      agentModelLibrary = loadedAgentModelLibrary
       console.log('[world] roads loaded', gj.features.length)
 
       worker.onmessage = (event: MessageEvent<{
@@ -183,7 +201,7 @@ export function initScene(
         if (data.type === 'sim_event') {
           if (!data.event) return
           if (data.event.type === 'agent_spawned') {
-            registerAgentSensors(data.event.agentId, data.event.sensors)
+            registerAgentSensors(data.event.agentId, data.event.modality, data.event.sensors)
           }
           runtimeOptions.eventEmitter.emit(data.event)
           return
@@ -221,7 +239,8 @@ export function initScene(
         ))
         scene.add(buildBuildingMesh(data.result.buildings, buildingModelLibrary))
         objectiveRender = buildObjectiveRender(data.result.objectives, objectiveAssets, data.result.buildings, data.result.metersPerUnit)
-        objectiveRender.object.traverse((object) => object.layers.set(DEBUG_LAYER))
+        objectiveRender.object.children[0]?.traverse((object) => object.layers.set(SCENE_LAYER))
+        objectiveRender.object.children[1]?.traverse((object) => object.layers.set(DEBUG_LAYER))
         scene.add(objectiveRender.object)
 
         applySimulationSnapshot(data.result.snapshot)
@@ -230,6 +249,7 @@ export function initScene(
           worldTimeMs: data.result.snapshot.worldTimeMs,
           suggestedSpawn: data.result.suggestedSpawn ?? undefined,
           worldObjectives: data.result.objectives,
+          roadGraph: data.result.roadGraph,
           metersPerUnit: data.result.metersPerUnit,
         })
         runtimeOptions.onCommandSinkReady?.((commands) => {
@@ -285,9 +305,13 @@ export function initScene(
       console.error('[world] failed to initialize scene assets', error)
     })
 
-  function registerAgentSensors(agentId: string, sensors: SensorManifest[]) {
+  function registerAgentSensors(
+    agentId: string,
+    modality: SimulationAgentSnapshot['modality'],
+    sensors: SensorManifest[]
+  ) {
     for (const sensor of sensors) {
-      const sceneSensor = convertSensorManifestToSceneUnits(sensor, metersPerUnit)
+      const sceneSensor = resolveSceneSensorManifest(sensor, modality, agentModelLibrary, metersPerUnit)
       if (sceneSensor.type === 'camera') {
         if (cameraControllers.has(sceneSensor.sensorId)) continue
         const controller = createCameraSensorController(renderer, scene, sceneSensor as CameraSensorManifest)
@@ -397,14 +421,38 @@ export function initScene(
   }
 
   function ensureAgentMesh(agent: SimulationAgentSnapshot) {
-    if (agentMeshes.has(agent.id)) return
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(1.6, 20, 20),
-      new THREE.MeshStandardMaterial({ color: 0x8de8ff, emissive: 0x114455, metalness: 0.25, roughness: 0.35 })
-    )
-    mesh.position.set(agent.position.x, agent.position.y, agent.position.z)
-    agentMeshes.set(agent.id, mesh)
-    scene.add(mesh)
+    if (agentVisuals.has(agent.id) || !agentModelLibrary) return
+    const visual = createAgentVisual(agent.modality, agentModelLibrary)
+    applyAgentVisualPose(visual.object, agent)
+    agentVisuals.set(agent.id, visual)
+    scene.add(visual.object)
+    if (SHOW_AGENT_FORWARD_DEBUG) {
+      const arrow = new THREE.ArrowHelper(
+        new THREE.Vector3(agent.forward.x, agent.forward.y, agent.forward.z).normalize(),
+        new THREE.Vector3(agent.position.x, agent.position.y, agent.position.z),
+        AGENT_FORWARD_DEBUG_LENGTH,
+        agent.modality === 'fixed_wing' ? 0xff6644 : agent.modality === 'quadcopter' ? 0x33ccff : 0xffdd55,
+        3,
+        1.5
+      )
+      arrow.layers.set(DEBUG_LAYER)
+      agentForwardDebugs.set(agent.id, arrow)
+      scene.add(arrow)
+    }
+    if (SHOW_GLB_FORWARD_DEBUG) {
+      const arrow = new THREE.ArrowHelper(
+        new THREE.Vector3(agent.forward.x, agent.forward.y, agent.forward.z).normalize(),
+        new THREE.Vector3(agent.position.x, agent.position.y, agent.position.z),
+        AGENT_FORWARD_DEBUG_LENGTH,
+        0x33ff66,
+        3,
+        1.5
+      )
+      arrow.layers.set(DEBUG_LAYER)
+      glbForwardDebugs.set(agent.id, arrow)
+      scene.add(arrow)
+      updateGlbForwardDebug(agent.id)
+    }
   }
 
   function upsertDebugMarker(
@@ -441,8 +489,12 @@ export function initScene(
   let rafId: number
   function animate() {
     rafId = requestAnimationFrame(animate)
+    const deltaSeconds = frameDeltaSeconds()
     controls.update()
     applyInterpolatedAgentPoses()
+    for (const visual of agentVisuals.values()) {
+      visual.mixer?.update(deltaSeconds)
+    }
     objectiveRender?.update((performance.now() - sceneStartedAtMs) / 1000)
     renderer.render(scene, camera)
   }
@@ -452,30 +504,107 @@ export function initScene(
     if (!currentSnapshot) return
 
     for (const agent of currentSnapshot.agents) {
-      const mesh = agentMeshes.get(agent.id)
-      if (!mesh) continue
+      const visual = agentVisuals.get(agent.id)
+      if (!visual) continue
+      if (!INTERPOLATE_AGENT_VISUALS) {
+        applyAgentVisualPose(visual.object, agent)
+        continue
+      }
       const previousAgent = findAgentSnapshot(previousSnapshot?.agents ?? [], agent.id)
       if (!previousAgent) {
-        mesh.position.set(agent.position.x, agent.position.y, agent.position.z)
+        applyAgentVisualPose(visual.object, agent)
         continue
       }
 
       const elapsedMs = performance.now() - lastTickReceivedAtMs
       const alpha = THREE.MathUtils.clamp(elapsedMs / SIM_TICK_MS, 0, 1)
-      mesh.position.set(
-        THREE.MathUtils.lerp(previousAgent.position.x, agent.position.x, alpha),
-        THREE.MathUtils.lerp(previousAgent.position.y, agent.position.y, alpha),
-        THREE.MathUtils.lerp(previousAgent.position.z, agent.position.z, alpha)
-      )
+      applyInterpolatedAgentVisualPose(visual.object, previousAgent, agent, alpha)
     }
+  }
+
+  function frameDeltaSeconds(): number {
+    const now = performance.now()
+    const delta = (now - previousFrameAtMs) / 1000
+    previousFrameAtMs = now
+    return delta
+  }
+
+  function applyAgentVisualPose(object: THREE.Object3D, agent: SimulationAgentSnapshot) {
+    object.position.set(agent.position.x, agent.position.y, agent.position.z)
+    object.quaternion.copy(quaternionFromAgent(agent))
+    updateAgentForwardDebug(agent)
+  }
+
+  function applyInterpolatedAgentVisualPose(
+    object: THREE.Object3D,
+    previousAgent: SimulationAgentSnapshot,
+    agent: SimulationAgentSnapshot,
+    alpha: number
+  ) {
+    object.position.set(
+      THREE.MathUtils.lerp(previousAgent.position.x, agent.position.x, alpha),
+      THREE.MathUtils.lerp(previousAgent.position.y, agent.position.y, alpha),
+      THREE.MathUtils.lerp(previousAgent.position.z, agent.position.z, alpha)
+    )
+
+    const previousQuaternion = quaternionFromAgent(previousAgent)
+    const nextQuaternion = quaternionFromAgent(agent)
+    object.quaternion.copy(previousQuaternion.slerp(nextQuaternion, alpha))
+    updateAgentForwardDebug(agent)
+  }
+
+  function updateAgentForwardDebug(agent: SimulationAgentSnapshot) {
+    const arrow = agentForwardDebugs.get(agent.id)
+    if (!arrow) return
+    const direction = new THREE.Vector3(agent.forward.x, agent.forward.y, agent.forward.z)
+    if (direction.lengthSq() < 1e-8) return
+    arrow.position.set(agent.position.x, agent.position.y, agent.position.z)
+    arrow.setDirection(direction.normalize())
+    arrow.setLength(AGENT_FORWARD_DEBUG_LENGTH, 3, 1.5)
+    updateGlbForwardDebug(agent.id)
+  }
+
+  function updateGlbForwardDebug(agentId: string) {
+    const arrow = glbForwardDebugs.get(agentId)
+    const agent = currentSnapshot ? findAgentSnapshot(currentSnapshot.agents, agentId) : null
+    if (!arrow || !agent) return
+    const direction = new THREE.Vector3(agent.forward.x, agent.forward.y, agent.forward.z)
+    if (direction.lengthSq() < 1e-8) return
+    arrow.position.set(agent.position.x, agent.position.y, agent.position.z)
+    arrow.setDirection(direction.normalize())
+    arrow.setLength(AGENT_FORWARD_DEBUG_LENGTH, 3, 1.5)
+  }
+
+  function quaternionFromAgent(agent: SimulationAgentSnapshot): THREE.Quaternion {
+    const forward = new THREE.Vector3(agent.forward.x, agent.forward.y, agent.forward.z)
+    if (forward.lengthSq() < 1e-8) return new THREE.Quaternion()
+    return new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 0, 1),
+      forward.normalize()
+    )
   }
 
   return () => {
     disposed = true
     worker.terminate()
+    for (const visual of agentVisuals.values()) {
+      scene.remove(visual.object)
+    }
+    for (const arrow of agentForwardDebugs.values()) {
+      scene.remove(arrow)
+    }
+    for (const arrow of glbForwardDebugs.values()) {
+      scene.remove(arrow)
+    }
     for (const controller of cameraControllers.values()) controller.dispose()
-    for (const debug of cameraDebugs.values()) debug.dispose()
-    for (const debug of lidarDebugs.values()) debug.dispose()
+    for (const debug of cameraDebugs.values()) {
+      scene.remove(debug.object)
+      debug.dispose()
+    }
+    for (const debug of lidarDebugs.values()) {
+      scene.remove(debug.object)
+      debug.dispose()
+    }
     if (objectiveRender) {
       scene.remove(objectiveRender.object)
       objectiveRender.dispose()
@@ -492,6 +621,11 @@ export function initScene(
     }
     cancelAnimationFrame(rafId)
     window.removeEventListener('resize', onResize)
+    scene.environment = null
+    scene.background = null
+    environmentRenderTarget?.dispose()
+    environmentSourceTexture?.dispose()
+    pmremGenerator.dispose()
     renderer.dispose()
   }
 }
@@ -513,6 +647,23 @@ function groupCaptureRequestsByWorldTime(captureRequests: SimulationTickResult['
   return [...batches.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, batch]) => batch)
+}
+
+function resolveSceneSensorManifest(
+  sensor: SensorManifest,
+  modality: SimulationAgentSnapshot['modality'],
+  agentModelLibrary: AgentModelLibrary | null,
+  metersPerUnit: number
+): SensorManifest {
+  const mountOffsetM = agentModelLibrary?.[modality].mountOffsetsM[sensor.mount] ?? { x: 0, y: 0, z: 0 }
+  return convertSensorManifestToSceneUnits({
+    ...sensor,
+    offset: {
+      x: mountOffsetM.x + sensor.offset.x,
+      y: mountOffsetM.y + sensor.offset.y,
+      z: mountOffsetM.z + sensor.offset.z,
+    },
+  }, metersPerUnit)
 }
 
 function convertSensorManifestToSceneUnits(sensor: SensorManifest, metersPerUnit: number): SensorManifest {
@@ -540,7 +691,7 @@ function convertSensorManifestToSceneUnits(sensor: SensorManifest, metersPerUnit
     config: {
       ...sensor.config,
       maxRangeM: sensor.config.maxRangeM * scale,
-      nearPlaneM: sensor.config.nearPlaneM * scale,
+      nearPlaneM: Math.max(sensor.mount === 'sensor_mount' ? 1 : 0, sensor.config.nearPlaneM) * scale,
     },
   }
 }

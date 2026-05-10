@@ -41,7 +41,7 @@ export function resolveSensorPose(
   }
 }
 
-function makeBodyBasis(orientation: AgentPoseInput['orientation']): {
+export function makeBodyBasis(orientation: AgentPoseInput['orientation']): {
   forward: Vec3
   right: Vec3
   up: Vec3

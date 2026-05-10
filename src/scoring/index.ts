@@ -28,6 +28,9 @@ import type {
 } from './types'
 
 type ScoredHazard = BuildingHazardObjective | RoadHazardObjective
+type DroneAgentSnapshot = SimulationAgentSnapshot & {
+  modality: 'fixed_wing' | 'quadcopter'
+}
 
 export function createScoringEngine(metersPerUnit: number): ScoringEngine {
   const listeners = new Set<ScoreListener>()
@@ -279,7 +282,7 @@ function isGroundAgent(_agent: SimulationAgentSnapshot): boolean {
   return false
 }
 
-function isDroneAgent(agent: SimulationAgentSnapshot): boolean {
+function isDroneAgent(agent: SimulationAgentSnapshot): agent is DroneAgentSnapshot {
   return agent.modality === 'fixed_wing' || agent.modality === 'quadcopter'
 }
 

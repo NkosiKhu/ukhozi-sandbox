@@ -20,7 +20,8 @@ export function createCameraSensorController(
   scene: THREE.Scene,
   sensor: CameraSensorManifest
 ): CameraSensorController {
-  const camera = new THREE.PerspectiveCamera(sensor.config.fovDeg, sensor.config.aspect, 0.05, 4000)
+  const nearPlane = sensor.mount === 'sensor_mount' ? 1 : 0.05
+  const camera = new THREE.PerspectiveCamera(sensor.config.fovDeg, sensor.config.aspect, nearPlane, 4000)
   camera.layers.disableAll()
   camera.layers.enable(SCENE_LAYER)
   const renderTarget = new THREE.WebGLRenderTarget(CAPTURE_WIDTH, CAPTURE_HEIGHT)

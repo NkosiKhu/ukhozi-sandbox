@@ -1,6 +1,6 @@
 import type { SimulationCommand } from '../simulation/commands'
 import type { SimulationEvent } from '../simulation/events'
-import type { HazardIdentificationReport } from '../scoring/types'
+import type { HazardIdentificationReport, ScoreUpdate } from '../scoring/types'
 
 export interface SimulationEventMessage {
   kind: 'simulation_event'
@@ -22,8 +22,13 @@ export interface ScoringReportMessage {
   report: HazardIdentificationReport
 }
 
+export interface ScoreUpdateMessage {
+  kind: 'score_update'
+  update: ScoreUpdate
+}
+
 export type OrchestratorInboundMessage = SimulationCommandMessage | SimulationCommandBatchMessage | ScoringReportMessage
-export type OrchestratorOutboundMessage = SimulationEventMessage
+export type OrchestratorOutboundMessage = SimulationEventMessage | ScoreUpdateMessage
 
 export function isSimulationCommandMessage(
   message: OrchestratorInboundMessage

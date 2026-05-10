@@ -258,6 +258,104 @@
 - Added silent clamping for:
   - control inputs to `[-1, 1]`
   - fixed-wing speed to a sensible band (`20 m/s` to `60 m/s`)
+
+## Building model realization
+
+- Replaced the placeholder cuboid-only building render with stacked GLB building modules.
+- The authoritative building plan still decides placement and target height first, then a final realization pass chooses:
+  - `skinny`
+  - `jutty`
+- Realized building records now carry stable ids plus:
+  - target height
+  - realized height
+  - module height
+  - stack count
+  - chosen variant
+- This preserved deterministic world generation while allowing later passes to reason about concrete building stacks.
+
+## Objective generation pass
+
+- Added a static worker-side objective dataset returned with world generation.
+- Current objective types:
+  - command center
+  - building hazards:
+    - `fire`
+    - `help`
+  - road hazards:
+    - `debris`
+  - connectivity zones
+- Objective records now carry both world coordinates and geo coordinates for later orchestrator/scoring use.
+- Road debris generation was simplified away from route-blocking validation and now biases placements near meaningful hazards plus uniform seeded sampling.
+
+## Objective rendering and fire iteration
+
+- Added dedicated scene-side objective rendering separate from world generation.
+- Current validation visuals:
+  - command center as a red translucent vertical zone
+  - connectivity as tall translucent cyan cylinders
+  - debris as pink spheres
+  - HELP rooftop topper plus pink column
+  - fire column plus animated fire/smoke effect
+- Fire rendering moved from a simple orange cube to a sprite-based layered effect using copied Photons2-inspired textures:
+  - `base_flame.png`
+  - `bright_flame.png`
+  - `ember.png`
+- Added a standalone `/fire` lab route with one `jutty` tower and live sliders for fire-effect tuning.
+- Tuned values from the lab were baked back into the default fire config used by the main world scene.
+
+## Hazard and score plumbing
+
+- Added a separate main-thread scoring module rather than pushing score state into world generation or the worker sim.
+- Scoring now consumes:
+  - static world objectives from `simulation_ready`
+  - dynamic `agent_tick` events
+  - orchestrator-originated `scoring_report` messages
+- Hazard identification reports now support:
+  - `fire`
+  - `help`
+  - `debris`
+  - `unknown`
+- This establishes the first clean split between:
+  - seed-generated world truth
+  - simulation state
+  - team score state
+
+## Orchestrator expansion
+
+- `simulation_ready` now always includes the world objective dataset.
+- Added a new `pyromaniac` orchestrator scenario:
+  - spawns two fixed-wing aircraft
+  - selects the two closest fire hazards to the command center
+  - points one aircraft at each fire
+- Added SQLite-backed orchestrator event logging for:
+  - raw inbound simulation events
+  - per-agent tick rows
+  - sensor captures
+- Logged derived fields now include:
+  - banking state
+  - bank angle
+  - nearest fire
+  - near-fire tag
+  - banking-near-fire tag
+- The first logger version committed per event, then was replaced with an async queued batch writer:
+  - `asyncio.Queue`
+  - background flush task
+  - batched SQLite transactions
+
+## Current state
+
+- The world pipeline now has a clearer structure:
+  - road/building generation
+  - building realization
+  - objective generation
+  - scene-side visualization
+  - main-thread scoring
+  - orchestrator-side logging
+- The current active orchestrator default is `pyromaniac`.
+- The next likely systems work is around:
+  - richer hazard interaction
+  - score surfaces / UI visibility
+  - log querying and offline analysis from the captured SQLite sessions
 - This leaves the fixed-wing path in a usable "fully controllable" state for current testing before moving on to LiDAR.
 
 ## Circle-and-track scenario
@@ -270,6 +368,37 @@
   - captures a fixed ground target directly below the aircraft’s initial position
   - re-issues camera orientation commands every `1 s` to keep looking at that same point
 - Added a local debug marker in the scene at that target location so the orbiting/pointing relationship is visible.
+
+## Score callback and probe session
+
+- Kept the existing websocket connection as the experiment/session boundary rather than introducing a second run-grouping layer.
+- Added browser-to-orchestrator score-update messages so every scoring change can be sent back immediately when the main-thread scoring engine updates.
+- Guarded score-update publishing against duplicate sends caused by non-scoring snapshot emissions reusing the previous `lastEvent`.
+- Extended the Python orchestrator logger so score updates are persisted into SQLite under the same session id as raw events, ticks, and captures.
+- Switched the orchestrator default scenario to a dedicated `scoring_probe` flow for deterministic hazard-identification testing.
+- The scoring probe uses known hazard truth from `simulation_ready` and emits five synthetic report cases:
+  - correct hazard + `unknown` label
+  - correct hazard + incorrect label
+  - correct hazard + correct label
+  - incorrect location + correct-looking label
+  - incorrect location + incorrect label
+- Intended expectations for that probe session:
+  - `hazard_identified_unknown`
+  - `hazard_identified_wrong_type`
+  - `hazard_identified_correct`
+  - `hazard_identified_invalid`
+  - `hazard_identified_invalid`
+
+## Connectivity probe wiring
+
+- Added a dedicated external orchestrator `connectivity_probe` scenario in the modular `scenarios/` package.
+- The scenario reads `commandCenter` plus all `connectivityZones` from `simulation_ready`, selects the closest zone in world space, and computes the minimum quadcopter relay count using padded thresholds rather than exact scoring limits.
+- Current padded placement targets are:
+  - command-center seed reach: `175 m`
+  - quadcopter relay spacing: `135 m`
+  - final zone service target: `70 m`
+- The probe spawns exactly the required number of quadcopters, starts them from the command-center geo position at cruise altitude, and gives each one a single waypoint on the straight line toward the chosen zone.
+- No custom arrival tracking was added; intended validation remains log-driven by correlating persisted `agent_ticks` with later `connectivity_interval` score updates in the same websocket session.
 
 ## Explicit note on camera-frame failure
 
@@ -486,3 +615,23 @@
 - Current conclusion:
   - instancing helps, but stack-based city rendering is still strongly affected by per-module triangle count
   - future optimization should likely focus first on asset simplicity and then on chunking / LOD if needed
+
+## Agent forward-glue render rule
+
+- Resolved a confusing render/debug drift issue by making the visible agent mesh follow the same primary direction signal as the debug forward arrow.
+- The key explicit rule going forward is:
+  - take nose direction from authoritative `agent.forward`
+  - interpolate that same forward-driven pose in the renderer when smoothing is enabled
+  - layer roll/bank visuals on top of that only after forward alignment is already correct
+- The main lesson from this phase is that we should not maintain competing pose paths for the same rendered vehicle, such as:
+  - one path from `forward`
+  - another path from separately reconstructed heading/pitch/roll
+  - plus ad hoc GLB-axis guesses
+- For future modalities, the intended pattern is:
+  - first glue mesh forward to authoritative sim forward
+  - verify with debug arrows
+  - then add bank/roll/tilt styling only as a secondary step
+- This should be reused for:
+  - fixed-wing
+  - quadcopter
+  - AGV

@@ -1,73 +1,85 @@
-# React + TypeScript + Vite
+# Ukhozi
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Worker-authoritative simulation for multi-agent aerial and ground vehicle experiments.
 
-Currently, two official plugins are available:
+## Simulation Contract
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Current agent modalities:
 
-## React Compiler
+- `quadcopter`
+- `fixed_wing`
+- `agv`
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Current command surface:
 
-## Expanding the ESLint configuration
+- `spawn_agent`
+- `set_waypoints` for `quadcopter`
+- `set_sensor_orientation`
+- `set_fixed_wing_controls`
+- `set_agv_controls`
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+Sensor mounts are named from the GLB empties relative to model origin:
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+- `fixed_wing`: `sensor_mount`
+- `quadcopter`: `sensor_mount`
+- `agv`: `front_left`, `front_right`, `back_left`, `back_right`
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+The browser uses the named mount node as the default offset, then applies any extra manifest `offset` on top.
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+## Fixed-Wing Controls
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+`set_fixed_wing_controls` is persistent until changed again.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+- `aileron ∈ [-1, 1]`
+- `elevator ∈ [-1, 1]`
+- `rudder ∈ [-1, 1]`
+- `throttle ∈ [-1, 1]`
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+Current defaults:
+
+- fixed-wing speed is clamped to a worker-defined band, currently about `20..60 m/s`
+- control inputs are clamped to `[-1, 1]`
+- heading, pitch, roll, and speed are advanced kinematically every sim tick
+- fixed-wing currently supports at most one camera and one lidar sensor
+
+## Quadcopter Controls
+
+Current quadcopter control is waypoint-based rather than stick-based.
+
+- use `spawn_agent` with modality `quadcopter`
+- use `set_waypoints` to provide a waypoint list in geo coordinates
+- use `set_sensor_orientation` for per-sensor pan and tilt
+
+Current defaults:
+
+- quadcopter follows waypoints at a fixed configured speed
+- when it reaches the final waypoint, it holds position
+- quadcopter supports multiple sensors through the shared manifest contract
+- the quadcopter render model loops its built-in animation continuously
+
+## AGV Controls
+
+`set_agv_controls` is persistent until changed again.
+
+- `throttle ∈ [-1, 1]`
+- `steering ∈ [-1, 1]`
+- `brake ∈ {false, true}`
+
+Current defaults:
+
+- `throttle=1` requests about `+40 mph` (`17.88 m/s`)
+- `throttle=-1` requests about `-10 mph` (`4.47 m/s`)
+- reverse top speed is lower than forward top speed
+- `brake=true` applies stronger deceleration until explicitly unset
+- steering is turn-rate intent, not wheel-angle intent
+- steering remains linear in input
+- turn rate is clamped lower near zero speed so the AGV rotates slowly in place
+
+Current kinematic assumptions:
+
+- AGV motion is worker-authoritative and kinematic rather than rigid-body simulated
+- speed approaches the requested throttle target with acceleration, coast deceleration, and brake deceleration rates
+- switching from forward request to reverse request first decelerates to zero, then accelerates backward
+- AGV follows its heading/body forward direction without a slip model
+- phase-1 terrain following uses one center ground sample
+- pitch and roll are reserved for terrain alignment rather than steering-induced lean

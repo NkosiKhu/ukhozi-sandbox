@@ -1,13 +1,14 @@
 import type { SensorManifest, SensorOrientation } from '../sensors/types'
+import { advanceAgv, createAgvState, type SimulationAgvState } from './modalities/agv'
 import { advanceFixedWing, createFixedWingState, type SimulationFixedWingState } from './modalities/fixedWing'
 import { advanceQuadcopter, createQuadcopterState, type SimulationQuadcopterState } from './modalities/quadcopter'
 import type { WaypointPosition } from './types'
 
-export type SimulationAgentState = SimulationQuadcopterState | SimulationFixedWingState
+export type SimulationAgentState = SimulationQuadcopterState | SimulationFixedWingState | SimulationAgvState
 
 export interface SimulationAgentSnapshot {
   id: string
-  modality: 'quadcopter' | 'fixed_wing'
+  modality: 'quadcopter' | 'fixed_wing' | 'agv'
   position: WaypointPosition
   forward: WaypointPosition
   orientation: {
@@ -34,7 +35,7 @@ export interface SimulationCaptureRequest {
 export interface WorldSpawnCommand {
   type: 'spawn_agent'
   agentId?: string
-  modality: 'quadcopter' | 'fixed_wing'
+  modality: 'quadcopter' | 'fixed_wing' | 'agv'
   start: WaypointPosition
   speed?: number
   headingDeg?: number
@@ -67,11 +68,20 @@ export interface WorldSetFixedWingControlsCommand {
   throttle?: number
 }
 
+export interface WorldSetAgvControlsCommand {
+  type: 'set_agv_controls'
+  agentId: string
+  throttle?: number
+  steering?: number
+  brake?: boolean
+}
+
 export type WorldCommand =
   | WorldSpawnCommand
   | WorldSetWaypointsCommand
   | WorldSetSensorOrientationCommand
   | WorldSetFixedWingControlsCommand
+  | WorldSetAgvControlsCommand
 
 export interface SimulationWorldConfig {
   tickMs: number
@@ -86,6 +96,14 @@ export interface SimulationWorldConfig {
     fixedWingElevatorPitchRateDegPerSec: number
     fixedWingBankTurnRateDegPerSec: number
     fixedWingThrottleAccelPerSec: number
+    agvMaxForwardSpeed: number
+    agvMaxReverseSpeed: number
+    agvAccelerationRate: number
+    agvCoastDecelerationRate: number
+    agvBrakeDecelerationRate: number
+    agvMaxTurnRateMovingDegPerSec: number
+    agvMaxTurnRateStoppedDegPerSec: number
+    agvStoppedSpeedEpsilon: number
   }
 }
 
@@ -103,7 +121,7 @@ export interface SimulationWorld {
         type: 'agent_spawned'
         worldTimeMs: number
         agentId: string
-        modality: 'quadcopter' | 'fixed_wing'
+        modality: 'quadcopter' | 'fixed_wing' | 'agv'
         sensors: SensorManifest[]
       }
     | {
@@ -147,7 +165,7 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
       for (const runtime of agentsById.values()) {
         if (runtime.state.modality === 'quadcopter') {
           advanceQuadcopter(runtime.state, runtime, world.tickMs)
-        } else {
+        } else if (runtime.state.modality === 'fixed_wing') {
           advanceFixedWing(runtime.state, world.tickMs, {
             fixedWingRudderTurnRateDegPerSec: config.defaults.fixedWingRudderTurnRateDegPerSec,
             fixedWingAileronRollRateDegPerSec: config.defaults.fixedWingAileronRollRateDegPerSec,
@@ -156,6 +174,22 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
             fixedWingThrottleAccelPerSec: config.defaults.fixedWingThrottleAccelPerSec,
             fixedWingMinSpeed: config.defaults.fixedWingMinSpeed,
             fixedWingMaxSpeed: config.defaults.fixedWingMaxSpeed,
+          })
+        } else {
+          advanceAgv(runtime.state, world.tickMs, {
+            agvMaxForwardSpeed: config.defaults.agvMaxForwardSpeed,
+            agvMaxReverseSpeed: config.defaults.agvMaxReverseSpeed,
+            agvAccelerationRate: config.defaults.agvAccelerationRate,
+            agvCoastDecelerationRate: config.defaults.agvCoastDecelerationRate,
+            agvBrakeDecelerationRate: config.defaults.agvBrakeDecelerationRate,
+            agvMaxTurnRateMovingDegPerSec: config.defaults.agvMaxTurnRateMovingDegPerSec,
+            agvMaxTurnRateStoppedDegPerSec: config.defaults.agvMaxTurnRateStoppedDegPerSec,
+            agvStoppedSpeedEpsilon: config.defaults.agvStoppedSpeedEpsilon,
+          }, {
+            sampleCenter: (_x, _z) => ({
+              y: 0,
+              normal: { x: 0, y: 1, z: 0 },
+            }),
           })
         }
       }
@@ -185,7 +219,14 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
           const validationError = validateSensorManifest(command.modality, command.sensors)
           if (validationError) return [{ type: 'error', message: validationError }]
 
-          const agentId = command.agentId ?? (command.modality === 'quadcopter' ? `quadcopter-${agentsById.size + 1}` : `fixed-wing-${agentsById.size + 1}`)
+          const agentId = command.agentId
+            ?? (
+              command.modality === 'quadcopter'
+                ? `quadcopter-${agentsById.size + 1}`
+                : command.modality === 'fixed_wing'
+                  ? `fixed-wing-${agentsById.size + 1}`
+                  : `agv-${agentsById.size + 1}`
+            )
           const sensors = command.sensors.map(cloneSensorManifest)
           const runtime: AgentRuntime = {
             state: command.modality === 'quadcopter'
@@ -196,15 +237,22 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
                   waypointsProvided: Boolean(command.waypoints?.length),
                   sensors,
                 })
-              : createFixedWingState({
-                  id: agentId,
-                  start: command.start,
-                  speed: command.speed ?? config.defaults.fixedWingSpeed,
-                  headingDeg: command.headingDeg ?? 0,
-                  pitchDeg: command.pitchDeg ?? 0,
-                  rollDeg: command.rollDeg ?? 0,
-                  sensors,
-                }),
+              : command.modality === 'fixed_wing'
+                ? createFixedWingState({
+                    id: agentId,
+                    start: command.start,
+                    speed: command.speed ?? config.defaults.fixedWingSpeed,
+                    headingDeg: command.headingDeg ?? 0,
+                    pitchDeg: command.pitchDeg ?? 0,
+                    rollDeg: command.rollDeg ?? 0,
+                    sensors,
+                  })
+                : createAgvState({
+                    id: agentId,
+                    start: command.start,
+                    headingDeg: command.headingDeg ?? 0,
+                    sensors,
+                  }),
             sensorsById: new Map(
               sensors.map((sensor) => [
                 sensor.sensorId,
@@ -264,13 +312,26 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
           if (command.throttle != null) runtime.state.control.throttle = clamp(command.throttle, -1, 1)
           return []
         }
+        case 'set_agv_controls': {
+          const runtime = agentsById.get(command.agentId)
+          if (!runtime) {
+            return [{ type: 'error', message: `Agent not found: ${command.agentId}` }]
+          }
+          if (runtime.state.modality !== 'agv') {
+            return [{ type: 'error', message: `AGV controls not supported for modality: ${runtime.state.modality}` }]
+          }
+          if (command.throttle != null) runtime.state.control.throttle = clamp(command.throttle, -1, 1)
+          if (command.steering != null) runtime.state.control.steering = clamp(command.steering, -1, 1)
+          if (command.brake != null) runtime.state.control.brake = command.brake
+          return []
+        }
       }
     },
   }
 }
 
 function validateSensorManifest(
-  modality: 'quadcopter' | 'fixed_wing',
+  modality: 'quadcopter' | 'fixed_wing' | 'agv',
   sensors: SensorManifest[]
 ): string | null {
   const seen = new Set<string>()
