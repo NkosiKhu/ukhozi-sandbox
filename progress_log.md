@@ -389,3 +389,56 @@
   - LiDAR hit points
   - target marker
 - This prevents debug overlays from contaminating captured camera imagery while preserving them for operator inspection.
+
+## Explore policy scenario
+
+- Replaced the earlier orbit-and-track orchestrator behavior with a new fixed-wing explore policy.
+- The current explore policy is intentionally simple and state-based:
+  - `straight`
+  - `banking`
+- In `straight`:
+  - the aircraft levels roll with a proportional aileron term
+  - levels pitch with a proportional elevator term
+  - now also tries to recover a target cruise altitude
+  - points the camera and LiDAR slightly forward and downward
+- In `banking`:
+  - the aircraft banks toward a fixed target bank angle
+  - applies a small elevator pull to keep the turn carving
+  - uses rudder as a simple corrective input against unwanted pitch-up
+  - points camera and LiDAR toward a ground-center point of interest
+- The policy now switches states on random durations rather than a distance trigger:
+  - straight duration randomly sampled in the `3s` to `8s` range
+  - bank duration randomly sampled in the `3s` to `10s` range
+- Banking direction is always chosen toward the point of interest rather than randomly.
+
+## Explore controller tuning
+
+- Increased the fixed target bank angle from `25°` to `45°`.
+- Added a straight-phase cruise altitude target set to `50 m` below spawn altitude.
+- The current control philosophy remains intentionally lightweight:
+  - proportional terms
+  - no reusable PID module yet
+  - control simplicity favored over realism for this phase
+
+## Orchestrator logging cleanup
+
+- Tightened orchestrator logging so state changes and control behavior are easier to follow.
+- `agent_tick` logs are now summarized to:
+  - position
+  - heading / pitch / roll
+  - speed
+  - capture request count
+- `sensor_capture` logs now emphasize metadata rather than full payload dumps.
+- The scenario layer now prints explicit state transitions and concise once-per-second control summaries.
+
+## Dual fixed-wing explore scenario
+
+- Added a second explore scenario with two fixed-wing agents running the same policy independently.
+- Each aircraft now has:
+  - its own camera
+  - its own LiDAR
+  - its own point of interest
+  - its own state machine and control loop
+- Added a local-only `set_debug_marker` command path so orchestrator scenarios can place debug balls in the scene without routing marker state through the worker.
+- The second point of interest was moved to approximately `1 km` north of the first as a fallback when not explicitly choosing a populated alternative from world inspection.
+- Switched the active orchestrator scenario to this dual-agent explore mode.
