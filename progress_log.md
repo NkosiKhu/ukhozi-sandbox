@@ -289,3 +289,51 @@
   - apply pan around local up
   - apply tilt around local right
 - This was the key lesson from the camera work: having the right positions/orientations conceptually is not enough unless both systems interpret them with the same transform chain.
+
+## Multi-agent and multi-sensor refactor
+
+- Replaced the old single-agent / single-camera assumptions with a more general runtime shape:
+  - agents are now tracked by `agentId`
+  - each agent owns a sensor collection keyed by `sensorId`
+  - sensor scheduling is now per sensor rather than one global camera slot
+- Replaced the camera-only spawn config with a generic `sensors[]` manifest on `spawn_agent`.
+- `agent_spawned` now returns the accepted sensor manifest so the orchestrator can treat it as authoritative inventory.
+- `agent_tick` now reports lightweight navigation state for `agents[]` while sensor payloads continue to travel through separate `sensor_capture` events.
+- Replaced the old standalone `src/agents/quadcopter.ts` model with modality modules under `src/simulation/modalities/*` so quadcopter and fixed-wing logic can stay modular without splitting the authoritative world model.
+
+## Sensor contract checkpoint
+
+- Added an explicit shared sensor contract covering:
+  - body-frame mount offsets
+  - per-sensor default orientation
+  - per-sensor runtime pan/tilt overrides
+  - per-sensor capture cadence
+- The current agreed body-frame convention is:
+  - `+X` forward
+  - `+Y` right
+  - `+Z` up
+- The current agreed orientation convention is:
+  - positive `panDeg` turns right around local up
+  - negative `tiltDeg` points down around local right
+- Fixed-wing validation now enforces at most one camera sensor and one LiDAR sensor at spawn time.
+
+## Shared pose resolver
+
+- Added a dedicated shared sensor pose resolver so camera and future LiDAR work from the same transform chain instead of duplicating frame math.
+- The resolver now:
+  - derives the agent body basis from heading / pitch / roll
+  - applies mount offset in body frame
+  - applies pan around local up
+  - applies tilt around the sensor's right axis after pan
+- This resolved a concrete bug where tilt was being applied around a stale pre-pan right axis, which could drive the debug frustum skyward at large pan angles.
+
+## Debug frustum and timing notes
+
+- Fixed a browser-side bug where the debug frustum was using the manifest default sensor orientation between captures instead of the current commanded sensor orientation.
+- The main thread now keeps live per-sensor orientation state for camera debug updates.
+- Camera `sensor_capture` events now use authoritative worker-authored `worldTimeMs` in the event envelope, even though the image payload still contains a browser wall-clock timestamp as image metadata.
+- Current visible behavior remains intentionally narrow:
+  - one fixed-wing aircraft
+  - one camera sensor
+  - orbiting / tracking scenario
+- The new plumbing is in place so LiDAR can be added next without another command/event model rewrite.

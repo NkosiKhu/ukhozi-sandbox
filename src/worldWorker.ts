@@ -73,6 +73,7 @@ type WorkerResponse =
             worldTimeMs: number
             agentId: string
             modality: 'quadcopter' | 'fixed_wing'
+            sensors: import('./sensors/types').SensorManifest[]
           }
         | {
             type: 'error'
@@ -201,12 +202,6 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       fixedWingElevatorPitchRateDegPerSec: 18,
       fixedWingBankTurnRateDegPerSec: 12,
       fixedWingThrottleAccelPerSec: 8 / proj.metersPerUnit,
-      cameraSensorId: 'primary-camera-1',
-      cameraCaptureIntervalMs: simulation.captureIntervalSec * 1000,
-      cameraOrientation: {
-        panDeg: 0,
-        tiltDeg: -90,
-      },
     },
   })
 
@@ -236,9 +231,6 @@ function translateCommand(
 ): WorldCommand {
   switch (command.type) {
     case 'spawn_agent':
-      if (command.modality === 'tank') {
-        throw new Error(`Unsupported modality: ${command.modality}`)
-      }
       return {
         type: 'spawn_agent',
         agentId: command.agentId,
@@ -249,7 +241,7 @@ function translateCommand(
         pitchDeg: command.pitchDeg,
         rollDeg: command.rollDeg,
         waypoints: command.waypoints?.map(projectToWorld),
-        sensorConfig: command.sensorConfig,
+        sensors: command.sensors,
       }
     case 'set_waypoints':
       return {

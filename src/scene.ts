@@ -7,7 +7,8 @@ import { createCameraFrustumDebug } from './render/sensorDebug'
 import type { SimulationCommand } from './simulation/commands'
 import type { SimulationEventEmitter } from './simulation/events'
 import { createCameraSensorController } from './sensors/cameraSensor'
-import type { SimulationTickResult } from './simulation/world'
+import type { CameraSensorManifest, SensorOrientation } from './sensors/types'
+import type { SimulationAgentSnapshot, SimulationTickResult } from './simulation/world'
 import type { RoadFootprintResult } from './types'
 
 const TERRAIN_SIZE = 600
@@ -17,9 +18,6 @@ const AGENT_ALTITUDE_M = 200
 const QUADCOPTER_SPEED_MPS = 30
 const FIXED_WING_SPEED_MPS = 30
 const SIM_TICK_MS = 500
-const CAPTURE_INTERVAL_SEC = 1
-const CAMERA_FOV_DEG = 60
-const CAMERA_ASPECT = 16 / 9
 
 export interface SceneControls {
   roadWidthM: number
@@ -115,11 +113,12 @@ export function initScene(
 
   let disposed = false
   const worker = new Worker(new URL('./worldWorker.ts', import.meta.url), { type: 'module' })
-  let droneCapture: ReturnType<typeof createCameraSensorController> | null = null
-  let cameraDebug: ReturnType<typeof createCameraFrustumDebug> | null = null
-  let droneMesh: THREE.Mesh | null = null
+  const agentMeshes = new Map<string, THREE.Mesh>()
+  const cameraControllers = new Map<string, ReturnType<typeof createCameraSensorController>>()
+  const cameraSensorOwners = new Map<string, string>()
+  const cameraDebugs = new Map<string, ReturnType<typeof createCameraFrustumDebug>>()
+  const cameraOrientations = new Map<string, SensorOrientation>()
   let targetMarker: THREE.Mesh | null = null
-  let latestSnapshot: SimulationTickResult | null = null
   let previousSnapshot: SimulationTickResult | null = null
   let currentSnapshot: SimulationTickResult | null = null
   let lastTickReceivedAtMs = 0
@@ -138,12 +137,7 @@ export function initScene(
         details?: Record<string, number>
         result?: WorkerDoneResult
         snapshot?: SimulationTickResult
-        event?: {
-          type: 'agent_spawned'
-          worldTimeMs: number
-          agentId: string
-          modality: 'quadcopter' | 'fixed_wing'
-        } | {
+        event?: import('./simulation/events').SimulationEvent | {
           type: 'error'
           message: string
         }
@@ -168,6 +162,9 @@ export function initScene(
 
         if (data.type === 'sim_event') {
           if (!data.event) return
+          if (data.event.type === 'agent_spawned') {
+            registerAgentSensors(data.event.agentId, data.event.sensors)
+          }
           runtimeOptions.eventEmitter.emit(data.event)
           return
         }
@@ -190,51 +187,6 @@ export function initScene(
         ))
         scene.add(buildBuildingMesh(data.result.buildings))
 
-        droneMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(1.6, 20, 20),
-          new THREE.MeshStandardMaterial({ color: 0x8de8ff, emissive: 0x114455, metalness: 0.25, roughness: 0.35 })
-        )
-        scene.add(droneMesh)
-
-        droneCapture = createCameraSensorController(
-          renderer,
-          scene,
-          'primary-camera-1',
-          {
-            fovDeg: CAMERA_FOV_DEG,
-            aspect: CAMERA_ASPECT,
-            captureIntervalSec: CAPTURE_INTERVAL_SEC,
-            orientation: {
-              panDeg: 0,
-              tiltDeg: -90,
-            },
-            mount: {
-              offset: { x: 0, y: 0, z: 0 },
-            },
-          },
-          (snapshot) => {
-            const agent = latestSnapshot?.agent
-            if (!agent) return
-            runtimeOptions.eventEmitter.emit({
-              type: 'sensor_capture',
-              worldTimeMs: snapshot.timestampMs,
-              agentId: agent.id,
-              sensorId: 'primary-camera-1',
-              sensorType: 'camera',
-              snapshot,
-            })
-          }
-        )
-        cameraDebug = createCameraFrustumDebug(droneCapture.camera, {
-          width: canvas.clientWidth,
-          height: canvas.clientHeight,
-        }, {
-          length: 5,
-          color: 0x33e0ff,
-          lineWidth: 2.5,
-        })
-        scene.add(cameraDebug.object)
-
         applySimulationSnapshot(data.result.snapshot)
         runtimeOptions.eventEmitter.emit({
           type: 'simulation_ready',
@@ -242,6 +194,12 @@ export function initScene(
           suggestedSpawn: data.result.suggestedSpawn ?? undefined,
         })
         runtimeOptions.onCommandSinkReady?.((command) => {
+          if (command.type === 'set_sensor_orientation') {
+            cameraOrientations.set(command.sensorId, {
+              panDeg: command.panDeg,
+              tiltDeg: command.tiltDeg,
+            })
+          }
           worker.postMessage({ type: 'command', command })
         })
       }
@@ -267,40 +225,88 @@ export function initScene(
           quadcopterAltitudeM: AGENT_ALTITUDE_M,
           laneSpacingM: 20,
           marginM: 30,
-          captureIntervalSec: CAPTURE_INTERVAL_SEC,
+          captureIntervalSec: 1,
         },
         roads: gj,
       })
     })
 
+  function registerAgentSensors(agentId: string, sensors: import('./sensors/types').SensorManifest[]) {
+    for (const sensor of sensors) {
+      if (sensor.type !== 'camera' || cameraControllers.has(sensor.sensorId)) continue
+      const controller = createCameraSensorController(renderer, scene, sensor as CameraSensorManifest)
+      cameraControllers.set(sensor.sensorId, controller)
+      cameraSensorOwners.set(sensor.sensorId, agentId)
+      cameraOrientations.set(sensor.sensorId, { ...sensor.orientation })
+      const debug = createCameraFrustumDebug(controller.camera, {
+        width: canvas.clientWidth,
+        height: canvas.clientHeight,
+      }, {
+        length: 5,
+        color: 0x33e0ff,
+        lineWidth: 2.5,
+      })
+      cameraDebugs.set(sensor.sensorId, debug)
+      scene.add(debug.object)
+    }
+  }
+
   function applySimulationSnapshot(snapshot: SimulationTickResult) {
     previousSnapshot = currentSnapshot
     currentSnapshot = snapshot
     lastTickReceivedAtMs = performance.now()
-    latestSnapshot = snapshot
-    if (!snapshot.agent) return
+    for (const agent of snapshot.agents) {
+      ensureAgentMesh(agent)
+      if (!targetMarker && agent.modality === 'fixed_wing' && agent.id === 'fixed-wing-1') {
+        targetMarker = new THREE.Mesh(
+          new THREE.SphereGeometry(2.2, 16, 16),
+          new THREE.MeshBasicMaterial({ color: 0xff3366 })
+        )
+        targetMarker.position.set(agent.position.x, 0, agent.position.z)
+        scene.add(targetMarker)
+      }
 
-    if (!targetMarker && snapshot.agent.modality === 'fixed_wing' && snapshot.agent.id === 'fixed-wing-1') {
-      targetMarker = new THREE.Mesh(
-        new THREE.SphereGeometry(2.2, 16, 16),
-        new THREE.MeshBasicMaterial({ color: 0xff3366 })
-      )
-      targetMarker.position.set(snapshot.agent.position.x, 0, snapshot.agent.position.z)
-      scene.add(targetMarker)
-    }
-
-    if (droneCapture) {
-      droneCapture.updatePose({
-        position: snapshot.agent.position,
-        forward: snapshot.agent.forward,
-        cameraOrientation: snapshot.agent.cameraOrientation,
-      })
-      cameraDebug?.updateFromCamera(droneCapture.camera)
-      for (const request of snapshot.captureRequests) {
-        droneCapture.captureNow(request.pose)
-        cameraDebug?.updateFromCamera(droneCapture.camera)
+      for (const [sensorId, ownerId] of cameraSensorOwners) {
+        if (ownerId !== agent.id) continue
+        const controller = cameraControllers.get(sensorId)
+        if (!controller) continue
+        controller.updatePose(agent, cameraOrientations.get(sensorId))
+        cameraDebugs.get(sensorId)?.updateFromCamera(controller.camera)
       }
     }
+
+    for (const request of snapshot.captureRequests) {
+      if (request.sensor.type !== 'camera') continue
+      const controller = cameraControllers.get(request.sensor.sensorId)
+      const agent = findAgentSnapshot(snapshot.agents, request.agentId)
+      if (!controller || !agent) continue
+      cameraOrientations.set(request.sensor.sensorId, { ...request.orientation })
+      const image = controller.captureNow(agent, request.orientation)
+      cameraDebugs.get(request.sensor.sensorId)?.updateFromCamera(controller.camera)
+      if (!image) continue
+      runtimeOptions.eventEmitter.emit({
+        type: 'sensor_capture',
+        worldTimeMs: request.worldTimeMs,
+        agentId: request.agentId,
+        sensorId: request.sensor.sensorId,
+        sensorType: 'camera',
+        orientation: request.orientation,
+        payload: {
+          snapshot: image,
+        },
+      })
+    }
+  }
+
+  function ensureAgentMesh(agent: SimulationAgentSnapshot) {
+    if (agentMeshes.has(agent.id)) return
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1.6, 20, 20),
+      new THREE.MeshStandardMaterial({ color: 0x8de8ff, emissive: 0x114455, metalness: 0.25, roughness: 0.35 })
+    )
+    mesh.position.set(agent.position.x, agent.position.y, agent.position.z)
+    agentMeshes.set(agent.id, mesh)
+    scene.add(mesh)
   }
 
   function onResize() {
@@ -309,7 +315,9 @@ export function initScene(
     renderer.setSize(w, h, false)
     camera.aspect = w / h
     camera.updateProjectionMatrix()
-    cameraDebug?.updateResolution(w, h)
+    for (const debug of cameraDebugs.values()) {
+      debug.updateResolution(w, h)
+    }
   }
   window.addEventListener('resize', onResize)
 
@@ -317,41 +325,44 @@ export function initScene(
   function animate() {
     rafId = requestAnimationFrame(animate)
     controls.update()
-    applyInterpolatedDronePose()
+    applyInterpolatedAgentPoses()
     renderer.render(scene, camera)
   }
   animate()
 
-  function applyInterpolatedDronePose() {
-    if (!droneMesh || !currentSnapshot?.agent) return
+  function applyInterpolatedAgentPoses() {
+    if (!currentSnapshot) return
 
-    const previousAgent = previousSnapshot?.agent
-    const currentAgent = currentSnapshot.agent
-    if (!previousAgent) {
-      droneMesh.position.set(
-        currentAgent.position.x,
-        currentAgent.position.y,
-        currentAgent.position.z
+    for (const agent of currentSnapshot.agents) {
+      const mesh = agentMeshes.get(agent.id)
+      if (!mesh) continue
+      const previousAgent = findAgentSnapshot(previousSnapshot?.agents ?? [], agent.id)
+      if (!previousAgent) {
+        mesh.position.set(agent.position.x, agent.position.y, agent.position.z)
+        continue
+      }
+
+      const elapsedMs = performance.now() - lastTickReceivedAtMs
+      const alpha = THREE.MathUtils.clamp(elapsedMs / SIM_TICK_MS, 0, 1)
+      mesh.position.set(
+        THREE.MathUtils.lerp(previousAgent.position.x, agent.position.x, alpha),
+        THREE.MathUtils.lerp(previousAgent.position.y, agent.position.y, alpha),
+        THREE.MathUtils.lerp(previousAgent.position.z, agent.position.z, alpha)
       )
-      return
     }
-
-    const elapsedMs = performance.now() - lastTickReceivedAtMs
-    const alpha = THREE.MathUtils.clamp(elapsedMs / SIM_TICK_MS, 0, 1)
-    droneMesh.position.set(
-      THREE.MathUtils.lerp(previousAgent.position.x, currentAgent.position.x, alpha),
-      THREE.MathUtils.lerp(previousAgent.position.y, currentAgent.position.y, alpha),
-      THREE.MathUtils.lerp(previousAgent.position.z, currentAgent.position.z, alpha)
-    )
   }
 
   return () => {
     disposed = true
     worker.terminate()
-    droneCapture?.dispose()
-    cameraDebug?.dispose()
+    for (const controller of cameraControllers.values()) controller.dispose()
+    for (const debug of cameraDebugs.values()) debug.dispose()
     cancelAnimationFrame(rafId)
     window.removeEventListener('resize', onResize)
     renderer.dispose()
   }
+}
+
+function findAgentSnapshot(agents: SimulationAgentSnapshot[], agentId: string): SimulationAgentSnapshot | null {
+  return agents.find((agent) => agent.id === agentId) ?? null
 }

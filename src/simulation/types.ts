@@ -1,4 +1,4 @@
-export type AgentModality = 'fixed_wing' | 'quadcopter' | 'tank'
+export type AgentModality = 'fixed_wing' | 'quadcopter'
 
 export type AgentLifecycle = 'spawned' | 'active' | 'dead'
 
@@ -22,11 +22,6 @@ export interface Orientation {
 
 export interface WaypointPosition extends Vec3 {}
 
-export interface SensorComponent {
-  id: string
-  type: 'camera' | 'lidar'
-}
-
 export interface AgentBase {
   id: string
   modality: AgentModality
@@ -34,5 +29,4 @@ export interface AgentBase {
   position: Vec3
   orientation: Orientation
   speed: number
-  sensors: SensorComponent[]
 }

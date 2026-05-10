@@ -1,3 +1,4 @@
+import type { SensorManifest } from '../sensors/types'
 import type { AgentModality, GeoPosition } from './types'
 
 export interface SpawnAgentCommand {
@@ -10,13 +11,7 @@ export interface SpawnAgentCommand {
   pitchDeg?: number
   rollDeg?: number
   waypoints?: GeoPosition[]
-  sensorConfig?: {
-    camera?: {
-      panDeg?: number
-      tiltDeg?: number
-      captureIntervalMs?: number
-    }
-  }
+  sensors: SensorManifest[]
 }
 
 export interface SetWaypointsCommand {

@@ -33,8 +33,8 @@ export default function App() {
   }, [appliedControls, clearSnapshots])
 
   function handleSimulationEvent(event: SimulationEvent) {
-    if (event.type === 'sensor_capture') {
-      addSnapshot(event.snapshot)
+    if (event.type === 'sensor_capture' && event.sensorType === 'camera') {
+      addSnapshot(event.payload.snapshot)
     }
   }
 

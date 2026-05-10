@@ -1,18 +1,22 @@
-import type { DroneSnapshot } from '../sensors/types'
-import type { GeoPosition } from './types'
+import type { DroneSnapshot, LidarPoint, SensorManifest, SensorOrientation } from '../sensors/types'
 import type { SimulationTickResult } from './world'
 
 export type SimulationEvent =
   | {
       type: 'simulation_ready'
       worldTimeMs: number
-      suggestedSpawn?: GeoPosition
+      suggestedSpawn?: {
+        lat: number
+        lng: number
+        alt: number
+      }
     }
   | {
       type: 'agent_spawned'
       worldTimeMs: number
       agentId: string
       modality: 'quadcopter' | 'fixed_wing'
+      sensors: SensorManifest[]
     }
   | {
       type: 'agent_tick'
@@ -24,7 +28,21 @@ export type SimulationEvent =
       agentId: string
       sensorId: string
       sensorType: 'camera'
-      snapshot: DroneSnapshot
+      orientation: SensorOrientation
+      payload: {
+        snapshot: DroneSnapshot
+      }
+    }
+  | {
+      type: 'sensor_capture'
+      worldTimeMs: number
+      agentId: string
+      sensorId: string
+      sensorType: 'lidar'
+      orientation: SensorOrientation
+      payload: {
+        points: LidarPoint[]
+      }
     }
   | {
       type: 'error'
