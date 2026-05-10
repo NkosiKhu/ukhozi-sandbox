@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { FeatureCollection } from 'geojson'
 import { buildRoadMesh } from './roadMesh'
 import { buildBuildingMesh } from './buildingMesh'
+import { createCameraFrustumDebug } from './render/sensorDebug'
 import type { SimulationCommand } from './simulation/commands'
 import type { SimulationEventEmitter } from './simulation/events'
 import { createCameraSensorController } from './sensors/cameraSensor'
@@ -12,8 +13,9 @@ import type { RoadFootprintResult } from './types'
 const TERRAIN_SIZE = 600
 const TERRAIN_SEGS = 120
 const SUN_POS = new THREE.Vector3(300, 500, -150)
-const DRONE_ALTITUDE_M = 200
-const DRONE_SPEED_MPS = 30
+const AGENT_ALTITUDE_M = 200
+const QUADCOPTER_SPEED_MPS = 30
+const FIXED_WING_SPEED_MPS = 30
 const SIM_TICK_MS = 500
 const CAPTURE_INTERVAL_SEC = 1
 const CAMERA_FOV_DEG = 60
@@ -114,6 +116,7 @@ export function initScene(
   let disposed = false
   const worker = new Worker(new URL('./worldWorker.ts', import.meta.url), { type: 'module' })
   let droneCapture: ReturnType<typeof createCameraSensorController> | null = null
+  let cameraDebug: ReturnType<typeof createCameraFrustumDebug> | null = null
   let droneMesh: THREE.Mesh | null = null
   let latestSnapshot: SimulationTickResult | null = null
   let previousSnapshot: SimulationTickResult | null = null
@@ -138,7 +141,7 @@ export function initScene(
           type: 'agent_spawned'
           worldTimeMs: number
           agentId: string
-          modality: 'quadcopter'
+          modality: 'quadcopter' | 'fixed_wing'
         } | {
           type: 'error'
           message: string
@@ -195,7 +198,7 @@ export function initScene(
         droneCapture = createCameraSensorController(
           renderer,
           scene,
-          'quadcopter-camera-1',
+          'primary-camera-1',
           {
             fovDeg: CAMERA_FOV_DEG,
             aspect: CAMERA_ASPECT,
@@ -203,6 +206,9 @@ export function initScene(
             orientation: {
               panDeg: 0,
               tiltDeg: -90,
+            },
+            mount: {
+              offset: { x: 0, y: 0, z: 0 },
             },
           },
           (snapshot) => {
@@ -212,12 +218,21 @@ export function initScene(
               type: 'sensor_capture',
               worldTimeMs: snapshot.timestampMs,
               agentId: agent.id,
-              sensorId: 'quadcopter-camera-1',
+              sensorId: 'primary-camera-1',
               sensorType: 'camera',
               snapshot,
             })
           }
         )
+        cameraDebug = createCameraFrustumDebug(droneCapture.camera, {
+          width: canvas.clientWidth,
+          height: canvas.clientHeight,
+        }, {
+          length: 5,
+          color: 0x33e0ff,
+          lineWidth: 2.5,
+        })
+        scene.add(cameraDebug.object)
 
         applySimulationSnapshot(data.result.snapshot)
         runtimeOptions.eventEmitter.emit({
@@ -246,8 +261,9 @@ export function initScene(
         },
         simulation: {
           tickMs: SIM_TICK_MS,
-          quadcopterSpeedMps: DRONE_SPEED_MPS,
-          quadcopterAltitudeM: DRONE_ALTITUDE_M,
+          quadcopterSpeedMps: QUADCOPTER_SPEED_MPS,
+          fixedWingSpeedMps: FIXED_WING_SPEED_MPS,
+          quadcopterAltitudeM: AGENT_ALTITUDE_M,
           laneSpacingM: 20,
           marginM: 30,
           captureIntervalSec: CAPTURE_INTERVAL_SEC,
@@ -269,8 +285,10 @@ export function initScene(
         forward: snapshot.agent.forward,
         cameraOrientation: snapshot.agent.cameraOrientation,
       })
+      cameraDebug?.updateFromCamera(droneCapture.camera)
       for (const request of snapshot.captureRequests) {
         droneCapture.captureNow(request.pose)
+        cameraDebug?.updateFromCamera(droneCapture.camera)
       }
     }
   }
@@ -281,6 +299,7 @@ export function initScene(
     renderer.setSize(w, h, false)
     camera.aspect = w / h
     camera.updateProjectionMatrix()
+    cameraDebug?.updateResolution(w, h)
   }
   window.addEventListener('resize', onResize)
 
@@ -320,6 +339,7 @@ export function initScene(
     disposed = true
     worker.terminate()
     droneCapture?.dispose()
+    cameraDebug?.dispose()
     cancelAnimationFrame(rafId)
     window.removeEventListener('resize', onResize)
     renderer.dispose()

@@ -16,6 +16,13 @@ export interface CameraSensorConfig {
   aspect: number
   captureIntervalSec: number
   orientation: CameraOrientation
+  mount?: {
+    offset: {
+      x: number
+      y: number
+      z: number
+    }
+  }
 }
 
 export interface CameraSensor extends SensorComponent {

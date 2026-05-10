@@ -6,6 +6,9 @@ export interface SpawnAgentCommand {
   modality: AgentModality
   start: GeoPosition
   speed?: number
+  headingDeg?: number
+  pitchDeg?: number
+  rollDeg?: number
   waypoints?: GeoPosition[]
   sensorConfig?: {
     camera?: {

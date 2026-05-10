@@ -1,18 +1,41 @@
 import type { WaypointPosition } from './types'
 
-export interface SimulationAgentState {
+interface CameraOrientationState {
+  panDeg: number
+  tiltDeg: number
+}
+
+interface SimulationAgentCommonState {
   id: string
-  modality: 'quadcopter'
+  modality: 'quadcopter' | 'fixed_wing'
   position: WaypointPosition
   forward: WaypointPosition
   speed: number
-  waypointIndex: number
-  waypointSource: 'client_provided' | 'mock_sweep_from_building_bounds'
   cameraOrientation: {
     panDeg: number
     tiltDeg: number
   }
 }
+
+export interface SimulationQuadcopterState extends SimulationAgentCommonState {
+  modality: 'quadcopter'
+  waypointIndex: number
+  waypointSource: 'client_provided' | 'mock_sweep_from_building_bounds'
+}
+
+export interface SimulationFixedWingState extends SimulationAgentCommonState {
+  modality: 'fixed_wing'
+  headingDeg: number
+  pitchDeg: number
+  rollDeg: number
+  control: {
+    aileron: number
+    elevator: number
+    rudder: number
+  }
+}
+
+export type SimulationAgentState = SimulationQuadcopterState | SimulationFixedWingState
 
 export interface SimulationSensorSchedule {
   sensorId: string
@@ -24,9 +47,12 @@ export interface SimulationSensorSchedule {
 export interface WorldSpawnCommand {
   type: 'spawn_agent'
   agentId?: string
-  modality: 'quadcopter'
+  modality: 'quadcopter' | 'fixed_wing'
   start: WaypointPosition
   speed?: number
+  headingDeg?: number
+  pitchDeg?: number
+  rollDeg?: number
   waypoints?: WaypointPosition[]
   sensorConfig?: {
     camera?: {
@@ -61,23 +87,21 @@ export interface SimulationWorldConfig {
   worldTimeMs: number
   defaults: {
     quadcopterSpeed: number
+    fixedWingSpeed: number
     cameraSensorId: string
     cameraCaptureIntervalMs: number
-    cameraOrientation: {
-      panDeg: number
-      tiltDeg: number
-    }
+    cameraOrientation: CameraOrientationState
   }
 }
 
 export interface SimulationTickResult {
   worldTimeMs: number
   agent: SimulationAgentState | null
-  captureRequests: Array<{
-    agentId: string
-    sensorId: string
-    worldTimeMs: number
-    pose: {
+      captureRequests: Array<{
+        agentId: string
+        sensorId: string
+        worldTimeMs: number
+        pose: {
       position: WaypointPosition
       forward: WaypointPosition
       cameraOrientation: {
@@ -96,7 +120,7 @@ export interface SimulationWorld {
         type: 'agent_spawned'
         worldTimeMs: number
         agentId: string
-        modality: 'quadcopter'
+        modality: 'quadcopter' | 'fixed_wing'
       }
     | {
         type: 'error'
@@ -135,7 +159,11 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
         return snapshot()
       }
 
-      advanceQuadcopter(agent, world, world.tickMs)
+      if (agent.modality === 'quadcopter') {
+        advanceQuadcopter(agent, world, world.tickMs)
+      } else {
+        advanceFixedWing(agent, world.tickMs)
+      }
       world.worldTimeMs += world.tickMs
 
       const captureRequests: SimulationTickResult['captureRequests'] = []
@@ -158,21 +186,56 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
     applyCommand(command) {
       switch (command.type) {
         case 'spawn_agent': {
-          const speed = command.speed ?? config.defaults.quadcopterSpeed
-          const waypoints = command.waypoints?.map((waypoint) => ({ ...waypoint })) ?? []
           const sensorConfig = command.sensorConfig?.camera
-          agent = {
-            id: command.agentId ?? 'quadcopter-1',
-            modality: 'quadcopter',
-            position: { ...command.start },
-            forward: { x: 1, y: 0, z: 0 },
-            speed,
-            waypointIndex: 0,
-            waypointSource: command.waypoints ? 'client_provided' : 'mock_sweep_from_building_bounds',
-            cameraOrientation: {
-              panDeg: sensorConfig?.panDeg ?? config.defaults.cameraOrientation.panDeg,
-              tiltDeg: sensorConfig?.tiltDeg ?? config.defaults.cameraOrientation.tiltDeg,
-            },
+          if (command.modality === 'quadcopter') {
+            const speed = command.speed ?? config.defaults.quadcopterSpeed
+            const waypoints = command.waypoints?.map((waypoint) => ({ ...waypoint })) ?? []
+            agent = {
+              id: command.agentId ?? 'quadcopter-1',
+              modality: 'quadcopter',
+              position: { ...command.start },
+              forward: { x: 1, y: 0, z: 0 },
+              speed,
+              waypointIndex: 0,
+              waypointSource: command.waypoints ? 'client_provided' : 'mock_sweep_from_building_bounds',
+              cameraOrientation: {
+                panDeg: sensorConfig?.panDeg ?? config.defaults.cameraOrientation.panDeg,
+                tiltDeg: sensorConfig?.tiltDeg ?? config.defaults.cameraOrientation.tiltDeg,
+              },
+            }
+            world.waypoints = waypoints
+          } else {
+            const speed = command.speed ?? config.defaults.fixedWingSpeed
+            const headingDeg = command.headingDeg ?? 0
+            const pitchDeg = command.pitchDeg ?? 0
+            const rollDeg = command.rollDeg ?? 0
+            const headingRad = (headingDeg * Math.PI) / 180
+            const pitchRad = (pitchDeg * Math.PI) / 180
+            const cosPitch = Math.cos(pitchRad)
+            agent = {
+              id: command.agentId ?? 'fixed-wing-1',
+              modality: 'fixed_wing',
+              position: { ...command.start },
+              forward: {
+                x: Math.sin(headingRad) * cosPitch,
+                y: Math.sin(pitchRad),
+                z: Math.cos(headingRad) * cosPitch,
+              },
+              speed,
+              headingDeg,
+              pitchDeg,
+              rollDeg,
+              control: {
+                aileron: 0,
+                elevator: 0,
+                rudder: 0,
+              },
+              cameraOrientation: {
+                panDeg: sensorConfig?.panDeg ?? config.defaults.cameraOrientation.panDeg,
+                tiltDeg: sensorConfig?.tiltDeg ?? config.defaults.cameraOrientation.tiltDeg,
+              },
+            }
+            world.waypoints = []
           }
           sensor = {
             sensorId: config.defaults.cameraSensorId,
@@ -180,7 +243,6 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
             captureIntervalMs: sensorConfig?.captureIntervalMs ?? config.defaults.cameraCaptureIntervalMs,
             nextCaptureAtMs: world.worldTimeMs + (sensorConfig?.captureIntervalMs ?? config.defaults.cameraCaptureIntervalMs),
           }
-          world.waypoints = waypoints
           return [{
             type: 'agent_spawned',
             worldTimeMs: world.worldTimeMs,
@@ -191,6 +253,9 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
         case 'set_waypoints': {
           if (!agent || agent.id !== command.agentId) {
             return [{ type: 'error', message: `Agent not found: ${command.agentId}` }]
+          }
+          if (agent.modality !== 'quadcopter') {
+            return [{ type: 'error', message: `Waypoints not supported for modality: ${agent.modality}` }]
           }
           world.waypoints = command.waypoints.map((waypoint) => ({ ...waypoint }))
           agent.waypointIndex = 0
@@ -211,7 +276,7 @@ export function createSimulationWorld(config: SimulationWorldConfig): Simulation
 }
 
 function advanceQuadcopter(
-  agent: SimulationAgentState,
+  agent: SimulationQuadcopterState,
   world: { waypoints: WaypointPosition[] },
   tickMs: number
 ): void {
@@ -254,4 +319,20 @@ function advanceQuadcopter(
       agent.waypointIndex += 1
     }
   }
+}
+
+function advanceFixedWing(agent: SimulationFixedWingState, tickMs: number): void {
+  const dt = tickMs / 1000
+  const headingRad = (agent.headingDeg * Math.PI) / 180
+  const pitchRad = (agent.pitchDeg * Math.PI) / 180
+  const cosPitch = Math.cos(pitchRad)
+
+  agent.forward.x = Math.sin(headingRad) * cosPitch
+  agent.forward.y = Math.sin(pitchRad)
+  agent.forward.z = Math.cos(headingRad) * cosPitch
+
+  const distance = agent.speed * dt
+  agent.position.x += agent.forward.x * distance
+  agent.position.y += agent.forward.y * distance
+  agent.position.z += agent.forward.z * distance
 }

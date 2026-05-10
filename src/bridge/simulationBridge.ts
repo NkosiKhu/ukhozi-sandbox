@@ -1,9 +1,11 @@
 import type { SimulationCommand } from '../simulation/commands'
 import type { SimulationEvent, SimulationEventEmitter } from '../simulation/events'
+import type { OrchestratorInboundMessage, OrchestratorOutboundMessage } from '../orchestrator/protocol'
 
 export interface SimulationBridge {
   setCommandSink(sink: (command: SimulationCommand) => void): void
-  handleInboundCommand(command: SimulationCommand): void
+  handleInboundMessage(message: OrchestratorInboundMessage): void
+  mapSimulationEvent(event: SimulationEvent): OrchestratorOutboundMessage
   getOutboundLog(): SimulationEvent[]
   dispose(): void
 }
@@ -23,12 +25,19 @@ export function createSimulationBridge(eventEmitter: SimulationEventEmitter): Si
         commandSink(command)
       }
     },
-    handleInboundCommand(command) {
+    handleInboundMessage(message) {
+      const command = message.command
       if (!commandSink) {
         pendingCommands.push(command)
         return
       }
       commandSink(command)
+    },
+    mapSimulationEvent(event) {
+      return {
+        kind: 'simulation_event',
+        event,
+      }
     },
     getOutboundLog() {
       return [...outboundLog]

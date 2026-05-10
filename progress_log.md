@@ -168,3 +168,81 @@
 ## Validation checkpoint
 
 - Ran `npx tsc -b --pretty false` successfully after the geo-command and interpolation refactor.
+
+## Real orchestrator hookup
+
+- Replaced the browser-side mock orchestrator with a real websocket transport layer.
+- The browser now waits for a successful orchestrator connection before generating the simulation world.
+- Added a lightweight FastAPI orchestrator under `../orchestrator` with:
+  - websocket endpoint
+  - simple scripted scenarios
+  - terminal logging of inbound simulation events and outbound commands
+- The browser now sends simulation events over a protocol envelope and receives commands back through the same bridge shape.
+
+## Multi-modality direction
+
+- Kept the simulation architecture modality-capable rather than collapsing it into a quadcopter-only or fixed-wing-only shape.
+- Added a minimal `fixed_wing` branch in the simulation world so:
+  - `spawn_agent` remains modality-based
+  - fixed-wing can move under its own forward-flight logic
+  - quadcopter waypoint logic remains separate
+- The current active orchestrator scenario was switched to a fixed-wing straight pass to reduce noise while testing sensing.
+
+## Fixed-wing camera debug
+
+- Switched the fixed-wing test from south-to-north to east-to-west by:
+  - spawning the aircraft east of the scene center
+  - setting its initial heading westward
+  - sending a separate camera orientation command after spawn
+- Added optional spawn orientation fields so initial heading/pitch/roll can be specified explicitly.
+- While testing camera orientation, discovered that the captured images still appear upside down even after adjusting the camera `up` basis.
+- Current conclusion: the camera orientation logic should be rebuilt from a proper aircraft-relative basis instead of flattened heading heuristics.
+
+## Sensor visualization discussion
+
+- Agreed that sensors should likely be represented as real scene-side attachments with:
+  - an agent-relative mount offset
+  - an agent-relative default orientation
+  - separate visualization objects for debugging
+- Initial visualization idea:
+  - render a simple wireframe camera frustum from the sensor pose
+  - keep it short, around `5m`, just for local orientation/FOV debugging
+  - make line thickness configurable so it remains visible in the scene
+- This discussion also connects directly to future LiDAR work, where point-cloud or ray visualization will need to be managed as another sensor-specific render object attached to the same sensor pose system.
+
+## Fixed-wing scenario pass
+
+- Switched the active external orchestrator scenario away from the quadcopter demo and onto a fixed-wing straight-pass test.
+- The current scripted pass:
+  - waits for `simulation_ready`
+  - spawns a `fixed_wing`
+  - places it east of the scene center
+  - sets its heading west
+  - sends a separate camera orientation command after spawn
+- The simulation architecture remained modality-capable while the active test scenario became fixed-wing only to keep logs and captures clean.
+
+## Camera mount plumbing
+
+- Added sensor-mount plumbing to the camera sensor so pose resolution now has a place for agent-relative offsets.
+- The actual camera offset is still zero for now, but the mount structure is in place for later use cases like:
+  - tank corner cameras
+  - nose-mounted fixed-wing sensors
+  - offset lidar emitters
+- The agent center remains the canonical simulation/GPS position.
+
+## Frustum debug
+
+- Added a dedicated camera frustum debug object driven from the same camera pose used for capture.
+- The frustum includes:
+  - the frustum wireframe itself
+  - an extra line to the top-center of the far plane to indicate image orientation
+- Upgraded the frustum from standard thin WebGL lines to Three.js fat-line rendering so line thickness is actually visible and controllable.
+- The moving agent sphere is currently radius `1.6`, which was part of why the earlier short thin frustum was hard to see.
+
+## Camera orientation debugging
+
+- Iterated on camera orientation debugging with the frustum visible in-scene.
+- Verified that:
+  - fixed-wing heading and camera commands need to remain separate concerns
+  - forward/down sensing should be commanded explicitly by the orchestrator
+- After testing, restored the simpler pan/tilt aiming approach and confirmed the current forward/down behavior is acceptable again.

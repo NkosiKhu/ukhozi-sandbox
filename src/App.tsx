@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { SimulationHost } from './app/SimulationHost'
 import type { SceneControls } from './scene'
 import { DroneGallery } from './ui/DroneGallery'
+import { useOrchestratorConnection } from './orchestrator/OrchestratorConnectionContext'
 import { useDroneCaptures } from './ui/DroneCaptureContext'
 import type { SimulationEvent } from './simulation/events'
 import './App.css'
@@ -25,6 +26,7 @@ export default function App() {
   const [draftControls, setDraftControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const [appliedControls, setAppliedControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const { addSnapshot, clearSnapshots } = useDroneCaptures()
+  const orchestrator = useOrchestratorConnection()
 
   useEffect(() => {
     clearSnapshots()
@@ -49,6 +51,7 @@ export default function App() {
 
       <aside className="control-panel">
         <h1>World Passes</h1>
+        <p>Orchestrator: {orchestrator.status}</p>
 
         <section>
           <h2>Roads</h2>

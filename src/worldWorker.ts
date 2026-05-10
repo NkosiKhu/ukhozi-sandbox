@@ -24,6 +24,7 @@ interface WorkerControls {
 interface WorkerSimulationRequest {
   tickMs: number
   quadcopterSpeedMps: number
+  fixedWingSpeedMps: number
   quadcopterAltitudeM: number
   laneSpacingM: number
   marginM: number
@@ -71,7 +72,7 @@ type WorkerResponse =
             type: 'agent_spawned'
             worldTimeMs: number
             agentId: string
-            modality: 'quadcopter'
+            modality: 'quadcopter' | 'fixed_wing'
           }
         | {
             type: 'error'
@@ -192,7 +193,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     worldTimeMs: Date.now(),
     defaults: {
       quadcopterSpeed: simulation.quadcopterSpeedMps / proj.metersPerUnit,
-      cameraSensorId: 'quadcopter-camera-1',
+      fixedWingSpeed: simulation.fixedWingSpeedMps / proj.metersPerUnit,
+      cameraSensorId: 'primary-camera-1',
       cameraCaptureIntervalMs: simulation.captureIntervalSec * 1000,
       cameraOrientation: {
         panDeg: 0,
@@ -227,15 +229,18 @@ function translateCommand(
 ): WorldCommand {
   switch (command.type) {
     case 'spawn_agent':
-      if (command.modality !== 'quadcopter') {
+      if (command.modality === 'tank') {
         throw new Error(`Unsupported modality: ${command.modality}`)
       }
       return {
         type: 'spawn_agent',
         agentId: command.agentId,
-        modality: 'quadcopter',
+        modality: command.modality,
         start: projectToWorld(command.start),
         speed: command.speed,
+        headingDeg: command.headingDeg,
+        pitchDeg: command.pitchDeg,
+        rollDeg: command.rollDeg,
         waypoints: command.waypoints?.map(projectToWorld),
         sensorConfig: command.sensorConfig,
       }

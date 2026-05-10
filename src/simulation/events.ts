@@ -12,7 +12,7 @@ export type SimulationEvent =
       type: 'agent_spawned'
       worldTimeMs: number
       agentId: string
-      modality: 'quadcopter'
+      modality: 'quadcopter' | 'fixed_wing'
     }
   | {
       type: 'agent_tick'
