@@ -52,6 +52,24 @@ export interface SceneRuntimeOptions {
   onCommandSinkReady?: (sink: (commands: SimulationCommand[]) => void) => void
 }
 
+export type ViewMode =
+  | { kind: 'free' }
+  | { kind: 'orbit-follow'; agentId: string }
+  | { kind: 'sensor-pov'; agentId: string; sensorId: string }
+
+export interface SceneRuntime {
+  setViewMode(mode: ViewMode): void
+  getViewMode(): ViewMode
+  setDebugVisible(on: boolean): void
+  dispose(): void
+}
+
+const ORBIT_FOLLOW_OFFSETS: Record<SimulationAgentSnapshot['modality'], readonly [number, number, number]> = {
+  quadcopter: [0, 0.4, 0.02],
+  fixed_wing: [0, 1.6, 0.05],
+  agv: [0, 0.6, 0.05],
+}
+
 interface WorkerDoneResult {
   metersPerUnit: number
   footprint: RoadFootprintResult
@@ -70,7 +88,7 @@ export function initScene(
   canvas: HTMLCanvasElement,
   controlsState: SceneControls,
   runtimeOptions: SceneRuntimeOptions
-): () => void {
+): SceneRuntime {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
   renderer.setPixelRatio(window.devicePixelRatio)
   renderer.setSize(canvas.clientWidth, canvas.clientHeight)
@@ -91,7 +109,7 @@ export function initScene(
   scene.add(keyLight)
 
   const camera = new THREE.PerspectiveCamera(60, canvas.clientWidth / canvas.clientHeight, 0.1, 3000)
-  camera.position.set(0, 280, 380)
+  camera.position.set(0, 60, 90)
   camera.lookAt(0, 0, 0)
   camera.layers.enable(SCENE_LAYER)
   camera.layers.enable(DEBUG_LAYER)
@@ -155,6 +173,9 @@ export function initScene(
   let objectiveRender: ReturnType<typeof buildObjectiveRender> | null = null
   const sceneStartedAtMs = performance.now()
   let previousFrameAtMs = performance.now()
+  let viewMode: ViewMode = { kind: 'free' }
+  let orbitInitializedForAgent: string | null = null
+  let savedFov: number | null = null
 
   console.log('[world] starting generation')
   Promise.all([
@@ -235,10 +256,10 @@ export function initScene(
         })
         scene.add(new THREE.Mesh(
           roadMesh,
-          new THREE.MeshLambertMaterial({ color: 0xf0c040, side: THREE.DoubleSide })
+          new THREE.MeshLambertMaterial({ color: 0x5a5a5a, side: THREE.DoubleSide })
         ))
         scene.add(buildBuildingMesh(data.result.buildings, buildingModelLibrary))
-        objectiveRender = buildObjectiveRender(data.result.objectives, objectiveAssets, data.result.buildings, data.result.metersPerUnit)
+        objectiveRender = buildObjectiveRender(data.result.objectives, objectiveAssets, data.result.buildings, data.result.metersPerUnit, controlsState.roadLiftM / data.result.metersPerUnit)
         objectiveRender.object.children[0]?.traverse((object) => object.layers.set(SCENE_LAYER))
         objectiveRender.object.children[1]?.traverse((object) => object.layers.set(DEBUG_LAYER))
         scene.add(objectiveRender.object)
@@ -423,6 +444,8 @@ export function initScene(
   function ensureAgentMesh(agent: SimulationAgentSnapshot) {
     if (agentVisuals.has(agent.id) || !agentModelLibrary) return
     const visual = createAgentVisual(agent.modality, agentModelLibrary)
+    const agentScale = 1 / metersPerUnit
+    visual.object.scale.setScalar(agentScale)
     applyAgentVisualPose(visual.object, agent)
     agentVisuals.set(agent.id, visual)
     scene.add(visual.object)
@@ -490,12 +513,23 @@ export function initScene(
   function animate() {
     rafId = requestAnimationFrame(animate)
     const deltaSeconds = frameDeltaSeconds()
-    controls.update()
+    if (viewMode.kind !== 'sensor-pov') {
+      controls.update()
+    }
     applyInterpolatedAgentPoses()
     for (const visual of agentVisuals.values()) {
       visual.mixer?.update(deltaSeconds)
     }
     objectiveRender?.update((performance.now() - sceneStartedAtMs) / 1000)
+    if (viewMode.kind === 'sensor-pov') {
+      const sensorController = cameraControllers.get(viewMode.sensorId)
+      if (sensorController) {
+        camera.position.copy(sensorController.camera.position)
+        camera.quaternion.copy(sensorController.camera.quaternion)
+        camera.fov = sensorController.camera.fov
+        camera.updateProjectionMatrix()
+      }
+    }
     renderer.render(scene, camera)
   }
   animate()
@@ -508,17 +542,89 @@ export function initScene(
       if (!visual) continue
       if (!INTERPOLATE_AGENT_VISUALS) {
         applyAgentVisualPose(visual.object, agent)
-        continue
-      }
-      const previousAgent = findAgentSnapshot(previousSnapshot?.agents ?? [], agent.id)
-      if (!previousAgent) {
-        applyAgentVisualPose(visual.object, agent)
-        continue
+      } else {
+        const previousAgent = findAgentSnapshot(previousSnapshot?.agents ?? [], agent.id)
+        if (!previousAgent) {
+          applyAgentVisualPose(visual.object, agent)
+        } else {
+          const elapsedMs = performance.now() - lastTickReceivedAtMs
+          const alpha = THREE.MathUtils.clamp(elapsedMs / SIM_TICK_MS, 0, 1)
+          applyInterpolatedAgentVisualPose(visual.object, previousAgent, agent, alpha)
+        }
       }
 
-      const elapsedMs = performance.now() - lastTickReceivedAtMs
-      const alpha = THREE.MathUtils.clamp(elapsedMs / SIM_TICK_MS, 0, 1)
-      applyInterpolatedAgentVisualPose(visual.object, previousAgent, agent, alpha)
+      if (viewMode.kind === 'orbit-follow' && viewMode.agentId === agent.id) {
+        if (orbitInitializedForAgent !== viewMode.agentId) {
+          const offset = ORBIT_FOLLOW_OFFSETS[agent.modality]
+          const agentPos = new THREE.Vector3(agent.position.x, agent.position.y, agent.position.z)
+          const flatForward = new THREE.Vector3(agent.forward.x, 0, agent.forward.z)
+          if (flatForward.lengthSq() > 1e-6) flatForward.normalize()
+          else flatForward.set(0, 0, 1)
+          controls.target.copy(agentPos)
+          camera.position.set(
+            agentPos.x - flatForward.x * offset[2],
+            agentPos.y + offset[1],
+            agentPos.z - flatForward.z * offset[2],
+          )
+          camera.lookAt(agentPos)
+          orbitInitializedForAgent = viewMode.agentId
+        } else {
+          const delta = visual.object.position.clone().sub(controls.target)
+          if (delta.lengthSq() > 0) {
+            controls.target.add(delta)
+            camera.position.add(delta)
+          }
+        }
+      }
+    }
+  }
+
+  function setViewMode(mode: ViewMode) {
+    if (viewMode.kind === 'sensor-pov' && mode.kind !== 'sensor-pov' && savedFov !== null) {
+      camera.fov = savedFov
+      camera.updateProjectionMatrix()
+      savedFov = null
+    }
+
+    if (mode.kind === 'free') {
+      controls.enabled = true
+      orbitInitializedForAgent = null
+      camera.up.set(0, 1, 0)
+      viewMode = mode
+      return
+    }
+
+    if (mode.kind === 'orbit-follow') {
+      controls.enabled = true
+      if (orbitInitializedForAgent !== mode.agentId) {
+        const agent = currentSnapshot ? findAgentSnapshot(currentSnapshot.agents, mode.agentId) : null
+        if (agent) {
+          const offset = ORBIT_FOLLOW_OFFSETS[agent.modality]
+          const agentPos = new THREE.Vector3(agent.position.x, agent.position.y, agent.position.z)
+          const flatForward = new THREE.Vector3(agent.forward.x, 0, agent.forward.z)
+          if (flatForward.lengthSq() > 1e-6) flatForward.normalize()
+          else flatForward.set(0, 0, 1)
+          controls.target.copy(agentPos)
+          camera.position.set(
+            agentPos.x - flatForward.x * offset[2],
+            agentPos.y + offset[1],
+            agentPos.z - flatForward.z * offset[2],
+          )
+          camera.lookAt(agentPos)
+          orbitInitializedForAgent = mode.agentId
+        }
+      }
+      viewMode = mode
+      return
+    }
+
+    if (mode.kind === 'sensor-pov') {
+      if (savedFov === null) savedFov = camera.fov
+      controls.enabled = false
+      orbitInitializedForAgent = null
+      camera.up.set(0, 1, 0)
+      viewMode = mode
+      return
     }
   }
 
@@ -529,8 +635,13 @@ export function initScene(
     return delta
   }
 
+  function agvYOffset() {
+    return controlsState.roadLiftM / metersPerUnit
+  }
+
   function applyAgentVisualPose(object: THREE.Object3D, agent: SimulationAgentSnapshot) {
-    object.position.set(agent.position.x, agent.position.y, agent.position.z)
+    const yLift = agent.modality === 'agv' ? agvYOffset() : 0
+    object.position.set(agent.position.x, agent.position.y + yLift, agent.position.z)
     object.quaternion.copy(quaternionFromAgent(agent))
     updateAgentForwardDebug(agent)
   }
@@ -541,9 +652,10 @@ export function initScene(
     agent: SimulationAgentSnapshot,
     alpha: number
   ) {
+    const yLift = agent.modality === 'agv' ? agvYOffset() : 0
     object.position.set(
       THREE.MathUtils.lerp(previousAgent.position.x, agent.position.x, alpha),
-      THREE.MathUtils.lerp(previousAgent.position.y, agent.position.y, alpha),
+      THREE.MathUtils.lerp(previousAgent.position.y, agent.position.y, alpha) + yLift,
       THREE.MathUtils.lerp(previousAgent.position.z, agent.position.z, alpha)
     )
 
@@ -578,13 +690,28 @@ export function initScene(
   function quaternionFromAgent(agent: SimulationAgentSnapshot): THREE.Quaternion {
     const forward = new THREE.Vector3(agent.forward.x, agent.forward.y, agent.forward.z)
     if (forward.lengthSq() < 1e-8) return new THREE.Quaternion()
-    return new THREE.Quaternion().setFromUnitVectors(
-      new THREE.Vector3(0, 0, 1),
-      forward.normalize()
+    forward.normalize()
+
+    const worldUp = new THREE.Vector3(0, 1, 0)
+    const right = new THREE.Vector3().crossVectors(worldUp, forward)
+    if (right.lengthSq() < 1e-8) {
+      right.set(1, 0, 0)
+    } else {
+      right.normalize()
+    }
+    const up = new THREE.Vector3().crossVectors(forward, right).normalize()
+
+    const base = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(right, up, forward)
     )
+
+    const rollRad = THREE.MathUtils.degToRad(agent.orientation.rollDeg)
+    const roll = new THREE.Quaternion().setFromAxisAngle(forward, -rollRad)
+
+    return roll.multiply(base)
   }
 
-  return () => {
+  function dispose() {
     disposed = true
     worker.terminate()
     for (const visual of agentVisuals.values()) {
@@ -627,6 +754,16 @@ export function initScene(
     environmentSourceTexture?.dispose()
     pmremGenerator.dispose()
     renderer.dispose()
+  }
+
+  return {
+    setViewMode,
+    getViewMode: () => viewMode,
+    setDebugVisible(on: boolean) {
+      if (on) camera.layers.enable(DEBUG_LAYER)
+      else camera.layers.disable(DEBUG_LAYER)
+    },
+    dispose,
   }
 }
 

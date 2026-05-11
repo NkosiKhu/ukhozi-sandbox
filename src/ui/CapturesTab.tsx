@@ -1,26 +1,26 @@
 import { useDroneCaptures } from './DroneCaptureContext'
 
-export function DroneGallery() {
+export function CapturesTab() {
   const { snapshots, clearSnapshots } = useDroneCaptures()
 
   return (
-    <section className="drone-gallery">
-      <div className="drone-gallery-header">
+    <div className="captures-tab">
+      <div className="captures-tab-header">
         <h2>Drone Captures</h2>
-        <button type="button" className="drone-gallery-clear" onClick={clearSnapshots}>
+        <button type="button" className="captures-tab-clear" onClick={clearSnapshots}>
           Clear
         </button>
       </div>
-      <div className="drone-gallery-strip">
+      <div className="captures-list">
         {snapshots.length === 0 ? (
-          <div className="drone-gallery-empty">Waiting for snapshots...</div>
+          <div className="captures-list-empty">Waiting for snapshots…</div>
         ) : snapshots.map((snapshot) => (
-          <figure className="drone-gallery-card" key={snapshot.id}>
+          <figure className="captures-list-card" key={snapshot.id}>
             <img src={snapshot.imageUrl} alt="Drone snapshot" />
             <figcaption>{new Date(snapshot.timestampMs).toLocaleTimeString()}</figcaption>
           </figure>
         ))}
       </div>
-    </section>
+    </div>
   )
 }

@@ -2,17 +2,19 @@ import { useEffect, useMemo, useRef } from 'react'
 import { createSimulationBridge, type SimulationBridge } from '../bridge/simulationBridge'
 import { useOrchestratorConnection } from '../orchestrator/OrchestratorConnectionContext'
 import { createScoringEngine } from '../scoring'
-import type { ScoreEvent } from '../scoring/types'
-import { initScene, type SceneControls } from '../scene'
+import type { ScoreEvent, ScoringSnapshot } from '../scoring/types'
+import { initScene, type SceneControls, type SceneRuntime } from '../scene'
 import { createSimulationEventEmitter, type SimulationEvent } from '../simulation/events'
 
 interface SimulationHostProps {
   controls: SceneControls
   onBridgeReady?: (bridge: SimulationBridge) => void
   onEvent?: (event: SimulationEvent) => void
+  onSceneReady?: (runtime: SceneRuntime) => void
+  onScoringSnapshot?: (snapshot: ScoringSnapshot) => void
 }
 
-export function SimulationHost({ controls, onBridgeReady, onEvent }: SimulationHostProps) {
+export function SimulationHost({ controls, onBridgeReady, onEvent, onSceneReady, onScoringSnapshot }: SimulationHostProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const eventEmitter = useMemo(() => createSimulationEventEmitter(), [])
   const bridge = useMemo(() => createSimulationBridge(eventEmitter), [eventEmitter])
@@ -53,6 +55,7 @@ export function SimulationHost({ controls, onBridgeReady, onEvent }: SimulationH
           totalPoints: snapshot.state.totalPoints,
         },
       })
+      onScoringSnapshot?.(snapshot)
     })
     return () => {
       unsubscribeTransport()
@@ -60,7 +63,7 @@ export function SimulationHost({ controls, onBridgeReady, onEvent }: SimulationH
       unsubscribeScoring()
       bridge.dispose()
     }
-  }, [bridge, eventEmitter, onBridgeReady, orchestrator, scoring])
+  }, [bridge, eventEmitter, onBridgeReady, onScoringSnapshot, orchestrator, scoring])
 
   useEffect(() => eventEmitter.subscribe((event) => {
     onEvent?.(event)
@@ -68,11 +71,13 @@ export function SimulationHost({ controls, onBridgeReady, onEvent }: SimulationH
 
   useEffect(() => {
     if (!canvasRef.current || orchestrator.status !== 'connected') return
-    return initScene(canvasRef.current, controls, {
+    const runtime = initScene(canvasRef.current, controls, {
       eventEmitter,
       onCommandSinkReady: (sink) => bridge.setCommandSink(sink),
     })
-  }, [bridge, controls, eventEmitter, orchestrator.status])
+    onSceneReady?.(runtime)
+    return () => runtime.dispose()
+  }, [bridge, controls, eventEmitter, onSceneReady, orchestrator.status])
 
   return <canvas ref={canvasRef} className="scene-canvas" />
 }

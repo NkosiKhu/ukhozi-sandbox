@@ -1,15 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SimulationHost } from './app/SimulationHost'
 import { FireLab } from './app/FireLab'
-import type { SceneControls } from './scene'
-import { DroneGallery } from './ui/DroneGallery'
-import { useOrchestratorConnection } from './orchestrator/OrchestratorConnectionContext'
+import type { SceneControls, SceneRuntime, ViewMode } from './scene'
+import { LeftPanel } from './ui/LeftPanel'
+import { ScoresPanel } from './ui/ScoresPanel'
+import { ViewModeBadge } from './ui/ViewModeBadge'
 import { useDroneCaptures } from './ui/DroneCaptureContext'
+import { useAgentRegistry } from './ui/AgentRegistryContext'
+import { useScoringFeed } from './ui/ScoringFeedContext'
+import { useDemoMode } from './ui/useDemoMode'
 import type { SimulationEvent } from './simulation/events'
+import type { ScoringSnapshot } from './scoring/types'
 import './App.css'
 
 const DEFAULT_CONTROLS: SceneControls = {
-  roadWidthM: 5,
+  roadWidthM: 10,
   roadLiftM: 1,
   roadDepthM: 2,
   roadInsetM: 1,
@@ -32,93 +37,107 @@ export default function App() {
 }
 
 function WorldApp() {
+  const demoMode = useDemoMode()
   const [draftControls, setDraftControls] = useState<SceneControls>(DEFAULT_CONTROLS)
   const [appliedControls, setAppliedControls] = useState<SceneControls>(DEFAULT_CONTROLS)
+  const [viewMode, setViewModeState] = useState<ViewMode>({ kind: 'free' })
+  const [uiVisible, setUiVisible] = useState<boolean>(!demoMode)
   const { addSnapshot, clearSnapshots } = useDroneCaptures()
-  const orchestrator = useOrchestratorConnection()
+  const { registerAgent, clearAgents } = useAgentRegistry()
+  const { addEvent: addScoreEvent, setTotalPoints, clearFeed: clearScoringFeed } = useScoringFeed()
+  const runtimeRef = useRef<SceneRuntime | null>(null)
+
+  const debugVisibleRef = useRef(!demoMode)
 
   useEffect(() => {
-    clearSnapshots()
-  }, [appliedControls, clearSnapshots])
+    if (!demoMode) return
+    const handler = (event: KeyboardEvent) => {
+      if (event.key === 'd' || event.key === 'D') {
+        setUiVisible((v) => !v)
+      }
+      if (event.key === 'f' || event.key === 'F') {
+        debugVisibleRef.current = !debugVisibleRef.current
+        runtimeRef.current?.setDebugVisible(debugVisibleRef.current)
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [demoMode])
 
-  function handleSimulationEvent(event: SimulationEvent) {
+  const handleSimulationEvent = useCallback((event: SimulationEvent) => {
     if (event.type === 'sensor_capture' && event.sensorType === 'camera') {
       addSnapshot(event.payload.snapshot)
+      return
     }
-  }
+    if (event.type === 'agent_spawned') {
+      registerAgent({
+        agentId: event.agentId,
+        modality: event.modality,
+        sensors: event.sensors,
+        spawnedAtWorldTimeMs: event.worldTimeMs,
+      })
+      if (event.modality === 'fixed_wing') {
+        const mode = { kind: 'orbit-follow' as const, agentId: event.agentId }
+        runtimeRef.current?.setViewMode(mode)
+        setViewModeState(mode)
+      }
+    }
+  }, [addSnapshot, registerAgent])
 
-  function updateControl<K extends keyof SceneControls>(key: K, value: number) {
+  const handleSceneReady = useCallback((runtime: SceneRuntime) => {
+    runtimeRef.current = runtime
+    if (demoMode) runtime.setDebugVisible(false)
+  }, [demoMode])
+
+  const handleScoringSnapshot = useCallback((snapshot: ScoringSnapshot) => {
+    if (snapshot.lastEvent) {
+      addScoreEvent(snapshot.lastEvent, snapshot.state.totalPoints)
+    } else {
+      setTotalPoints(snapshot.state.totalPoints)
+    }
+  }, [addScoreEvent, setTotalPoints])
+
+  const handleView = useCallback((mode: ViewMode) => {
+    runtimeRef.current?.setViewMode(mode)
+    setViewModeState(mode)
+  }, [])
+
+  const updateControl = useCallback(<K extends keyof SceneControls>(key: K, value: number) => {
     setDraftControls((current) => ({ ...current, [key]: value }))
-  }
+  }, [])
+
+  const onApply = useCallback(() => {
+    setAppliedControls(draftControls)
+    setViewModeState({ kind: 'free' })
+    runtimeRef.current?.setViewMode({ kind: 'free' })
+    clearSnapshots()
+    clearAgents()
+    clearScoringFeed()
+  }, [draftControls, clearSnapshots, clearAgents, clearScoringFeed])
 
   return (
     <div className="app-shell">
       <SimulationHost
         controls={appliedControls}
         onEvent={handleSimulationEvent}
+        onSceneReady={handleSceneReady}
+        onScoringSnapshot={handleScoringSnapshot}
       />
 
-      <aside className="control-panel">
-        <h1>World Passes</h1>
-        <p>Orchestrator: {orchestrator.status}</p>
+      {uiVisible && <ScoresPanel />}
 
-        <section>
-          <h2>Roads</h2>
-          <RangeControl label="Width" value={draftControls.roadWidthM} min={1} max={20} step={0.5} unit="m" onChange={(v) => updateControl('roadWidthM', v)} />
-          <RangeControl label="Lift" value={draftControls.roadLiftM} min={0} max={5} step={0.25} unit="m" onChange={(v) => updateControl('roadLiftM', v)} />
-          <RangeControl label="Depth" value={draftControls.roadDepthM} min={0.5} max={8} step={0.25} unit="m" onChange={(v) => updateControl('roadDepthM', v)} />
-          <RangeControl label="Inset" value={draftControls.roadInsetM} min={0} max={8} step={0.25} unit="m" onChange={(v) => updateControl('roadInsetM', v)} />
-        </section>
+      {uiVisible && (
+        <LeftPanel
+          viewMode={viewMode}
+          onView={handleView}
+          draftControls={draftControls}
+          appliedControls={appliedControls}
+          updateControl={updateControl}
+          onApply={onApply}
+        />
+      )}
 
-        <section>
-          <h2>Buildings</h2>
-          <RangeControl label="Seed" value={draftControls.seed} min={1} max={100} step={1} unit="" onChange={(v) => updateControl('seed', v)} />
-          <RangeControl label="Minimap" value={draftControls.minimapMetersPerPixel} min={2} max={10} step={1} unit="m/px" onChange={(v) => updateControl('minimapMetersPerPixel', v)} />
-          <RangeControl label="Grid Step" value={draftControls.buildingStepM} min={5} max={30} step={1} unit="m" onChange={(v) => updateControl('buildingStepM', v)} />
-          <RangeControl label="Size" value={draftControls.buildingSizeM} min={10} max={30} step={1} unit="m" onChange={(v) => updateControl('buildingSizeM', v)} />
-          <RangeControl label="Min Height" value={draftControls.buildingMinHeightM} min={10} max={80} step={1} unit="m" onChange={(v) => updateControl('buildingMinHeightM', v)} />
-          <RangeControl label="Max Height" value={draftControls.buildingMaxHeightM} min={20} max={120} step={1} unit="m" onChange={(v) => updateControl('buildingMaxHeightM', v)} />
-          <RangeControl label="Center Gap" value={draftControls.buildingMinCenterDistanceM} min={10} max={60} step={1} unit="m" onChange={(v) => updateControl('buildingMinCenterDistanceM', v)} />
-          <RangeControl label="Road Clear" value={draftControls.buildingRoadClearanceM} min={0} max={40} step={1} unit="m" onChange={(v) => updateControl('buildingRoadClearanceM', v)} />
-        </section>
-
-        <button
-          type="button"
-          className="apply-button"
-          onClick={() => setAppliedControls(draftControls)}
-        >
-          Apply
-        </button>
-      </aside>
-
-      <DroneGallery />
+      {uiVisible && <ViewModeBadge viewMode={viewMode} onExit={() => handleView({ kind: 'free' })} />}
     </div>
-  )
-}
-
-interface RangeControlProps {
-  label: string
-  value: number
-  min: number
-  max: number
-  step: number
-  unit: string
-  onChange: (value: number) => void
-}
-
-function RangeControl({ label, value, min, max, step, unit, onChange }: RangeControlProps) {
-  return (
-    <label className="range-control">
-      <span>{label}</span>
-      <strong>{unit ? `${value.toFixed(step < 1 ? 1 : 0)} ${unit}` : value.toFixed(0)}</strong>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-      />
-    </label>
   )
 }

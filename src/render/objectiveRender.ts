@@ -1,13 +1,26 @@
 import * as THREE from 'three'
 import type { Texture } from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import helpTextureUrl from '../assets/help_texture.webp'
 import type { BuildingInstance } from '../types'
 import type { WorldObjectiveDataset } from '../world/objectives'
 import { createFireEffect, loadFireEffectAssets, type FireEffectAssets } from './fireEffect'
 
+interface RubbleMeshTemplate {
+  geometry: THREE.BufferGeometry
+  material: THREE.Material | THREE.Material[]
+  normalizedMatrix: THREE.Matrix4
+}
+
+interface RubbleTemplate {
+  sourceHeight: number
+  meshes: RubbleMeshTemplate[]
+}
+
 export interface ObjectiveRenderAssets {
   helpTexture: Texture | null
   fireEffect: FireEffectAssets
+  rubble: RubbleTemplate | null
 }
 
 export async function loadObjectiveRenderAssets(): Promise<ObjectiveRenderAssets> {
@@ -16,17 +29,60 @@ export async function loadObjectiveRenderAssets(): Promise<ObjectiveRenderAssets
   if (helpTexture) {
     helpTexture.colorSpace = THREE.SRGBColorSpace
   }
+  const rubble = await loadRubbleTemplate().catch((error) => {
+    console.warn('[objectiveRender] failed to load rubble.glb, falling back to spheres', error)
+    return null
+  })
   return {
     helpTexture,
     fireEffect: await loadFireEffectAssets(),
+    rubble,
   }
+}
+
+async function loadRubbleTemplate(): Promise<RubbleTemplate> {
+  const gltfLoader = new GLTFLoader()
+  const gltf = await gltfLoader.loadAsync('/models/rubble.glb')
+  const scene = gltf.scene
+  scene.updateMatrixWorld(true)
+
+  const bounds = new THREE.Box3().setFromObject(scene)
+  const sourceHeight = bounds.max.y - bounds.min.y
+  if (sourceHeight <= 0) {
+    throw new Error('rubble.glb has no measurable height')
+  }
+
+  const anchor = new THREE.Vector3(
+    (bounds.min.x + bounds.max.x) * 0.5,
+    bounds.min.y,
+    (bounds.min.z + bounds.max.z) * 0.5
+  )
+  const anchorMatrix = new THREE.Matrix4().makeTranslation(-anchor.x, -anchor.y, -anchor.z)
+
+  const meshes: RubbleMeshTemplate[] = []
+  scene.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return
+    const geometry = node.geometry.clone()
+    const material = Array.isArray(node.material)
+      ? node.material.map((entry) => entry.clone())
+      : node.material.clone()
+    const normalizedMatrix = new THREE.Matrix4().multiplyMatrices(anchorMatrix, node.matrixWorld)
+    meshes.push({ geometry, material, normalizedMatrix })
+  })
+
+  if (meshes.length === 0) {
+    throw new Error('rubble.glb contains no meshes')
+  }
+
+  return { sourceHeight, meshes }
 }
 
 export function buildObjectiveRender(
   objectives: WorldObjectiveDataset,
   assets: ObjectiveRenderAssets,
   buildings: BuildingInstance[],
-  metersPerUnit: number
+  metersPerUnit: number,
+  roadLiftUnits = 0
 ): { object: THREE.Group; update(elapsedSeconds: number): void; dispose(): void } {
   const group = new THREE.Group()
   const worldVisuals = new THREE.Group()
@@ -64,23 +120,6 @@ export function buildObjectiveRender(
   commandZone.scale.set(zoneColumnRadius, zoneColumnHeight, zoneColumnRadius)
   debugVisuals.add(commandZone)
 
-  const hazardColumnGeometry = new THREE.CylinderGeometry(1, 1, 1, 40, 1, true)
-  const hazardColumnMaterial = new THREE.MeshBasicMaterial({
-    color: 0xff4fd8,
-    transparent: true,
-    opacity: 0.16,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  })
-  disposables.push(hazardColumnGeometry, hazardColumnMaterial)
-
-  const addHazardColumn = (x: number, z: number, radius: number, height: number) => {
-    const mesh = new THREE.Mesh(hazardColumnGeometry, hazardColumnMaterial)
-    mesh.position.set(x, height * 0.5, z)
-    mesh.scale.set(radius, height, radius)
-    debugVisuals.add(mesh)
-  }
-
   if (objectives.buildingHazards.some((hazard) => hazard.type === 'fire')) {
     const fireHazards = objectives.buildingHazards.filter((hazard) => hazard.type === 'fire')
     for (const hazard of fireHazards) {
@@ -91,22 +130,45 @@ export function buildObjectiveRender(
       const effect = createFireEffect(hazard.worldPosition, plumeRise, metersPerUnit, assets.fireEffect)
       fireEffects.push(effect)
       worldVisuals.add(effect.object)
-      addHazardColumn(hazard.worldPosition.x, hazard.worldPosition.z, zoneColumnRadius, zoneColumnHeight)
     }
   }
 
   if (objectives.roadHazards.length > 0) {
-    const debrisGeometry = new THREE.SphereGeometry(2.5 / metersPerUnit, 18, 18)
-    const debrisMaterial = new THREE.MeshBasicMaterial({ color: 0xff4fd8 })
-    disposables.push(debrisGeometry, debrisMaterial)
-    const mesh = new THREE.InstancedMesh(debrisGeometry, debrisMaterial, objectives.roadHazards.length)
-    const matrix = new THREE.Matrix4()
-    objectives.roadHazards.forEach((hazard, index) => {
-      matrix.makeTranslation(hazard.worldPosition.x, 2.5 / metersPerUnit, hazard.worldPosition.z)
-      mesh.setMatrixAt(index, matrix)
-    })
-    mesh.instanceMatrix.needsUpdate = true
-    worldVisuals.add(mesh)
+    if (assets.rubble) {
+      const rubbleScale = 1 / metersPerUnit
+      const translationMatrix = new THREE.Matrix4()
+      const scaleMatrix = new THREE.Matrix4().makeScale(rubbleScale, rubbleScale, rubbleScale)
+      const instanceMatrix = new THREE.Matrix4()
+      for (const meshTemplate of assets.rubble.meshes) {
+        const instancedMesh = new THREE.InstancedMesh(
+          meshTemplate.geometry,
+          meshTemplate.material,
+          objectives.roadHazards.length
+        )
+        objectives.roadHazards.forEach((hazard, index) => {
+          translationMatrix.makeTranslation(hazard.worldPosition.x, hazard.worldPosition.y + roadLiftUnits, hazard.worldPosition.z)
+          instanceMatrix.multiplyMatrices(translationMatrix, scaleMatrix)
+          instanceMatrix.multiply(meshTemplate.normalizedMatrix)
+          instancedMesh.setMatrixAt(index, instanceMatrix)
+        })
+        instancedMesh.instanceMatrix.needsUpdate = true
+        instancedMesh.castShadow = false
+        instancedMesh.receiveShadow = true
+        worldVisuals.add(instancedMesh)
+      }
+    } else {
+      const debrisGeometry = new THREE.SphereGeometry(2.5 / metersPerUnit, 18, 18)
+      const debrisMaterial = new THREE.MeshBasicMaterial({ color: 0xff4fd8 })
+      disposables.push(debrisGeometry, debrisMaterial)
+      const mesh = new THREE.InstancedMesh(debrisGeometry, debrisMaterial, objectives.roadHazards.length)
+      const matrix = new THREE.Matrix4()
+      objectives.roadHazards.forEach((hazard, index) => {
+        matrix.makeTranslation(hazard.worldPosition.x, 2.5 / metersPerUnit, hazard.worldPosition.z)
+        mesh.setMatrixAt(index, matrix)
+      })
+      mesh.instanceMatrix.needsUpdate = true
+      worldVisuals.add(mesh)
+    }
   }
 
   if (objectives.connectivityZones.length > 0) {
@@ -158,7 +220,6 @@ export function buildObjectiveRender(
     helpHazards.forEach((hazard, index) => {
       matrix.makeTranslation(hazard.worldPosition.x, hazard.worldPosition.y + height * 0.5, hazard.worldPosition.z)
       mesh.setMatrixAt(index, matrix)
-      addHazardColumn(hazard.worldPosition.x, hazard.worldPosition.z, zoneColumnRadius, zoneColumnHeight)
     })
     mesh.instanceMatrix.needsUpdate = true
     worldVisuals.add(mesh)

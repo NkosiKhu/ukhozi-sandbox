@@ -83,3 +83,32 @@ Current kinematic assumptions:
 - AGV follows its heading/body forward direction without a slip model
 - phase-1 terrain following uses one center ground sample
 - pitch and roll are reserved for terrain alignment rather than steering-induced lean
+
+## Road Network
+
+The simulation loads a real road network derived from OpenStreetMap via [OSMnx](https://osmnx.readthedocs.io/).
+
+**What it contains**
+
+The bundled network covers **Kingston, Jamaica** and includes the following OSM highway classes: `motorway`, `trunk`, `primary`, `secondary`, `tertiary`. Smaller road types (`residential`, `unclassified`) are excluded to keep the dataset focused on navigable through-routes. Each road segment is stored as a GeoJSON `LineString` in `public/roads.geojson` with a single property, `highway`, indicating its class.
+
+**Regenerating the road data**
+
+Run the extraction script from the repo root (requires `osmnx`):
+
+```bash
+pip install osmnx
+python ukhozi/scripts/extract_roads.py
+```
+
+The script fetches the drive network for the configured place, reprojects it to EPSG:4326 (standard lon/lat), and writes `ukhozi/public/roads.geojson`. The console will print the number of segments written.
+
+**Changing the location**
+
+Edit the `place` variable at the top of `ukhozi/scripts/extract_roads.py`:
+
+```python
+place = "Kingston, Jamaica"   # change to any OSMnx-resolvable place name
+```
+
+Any place name that OSMnx can geocode (city, district, bounding polygon) is valid. After changing it, re-run the script to regenerate `roads.geojson` before starting the simulation.
