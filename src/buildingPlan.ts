@@ -15,12 +15,18 @@ export interface BuildingPlanOptions {
   maxHeightM: number
   minCenterDistanceM: number
   maxRoadDistanceM?: number
+  maxBuildingCount?: number
 }
 
 export function generateBuildingPlan(
   raster: RasterWorld,
   options: BuildingPlanOptions
-): { candidates: CandidateResult[]; buildings: BuildingInstance[]; acceptedBeforeRoadLimit: number } {
+): {
+  candidates: CandidateResult[]
+  buildings: BuildingInstance[]
+  acceptedBeforeRoadLimit: number
+  buildingsAfterRoadLimit: number
+} {
   const stepUnits = options.stepM / raster.metersPerUnit
   const sizeUnits = options.buildingSizeM / raster.metersPerUnit
   const minCenterDistanceUnits = options.minCenterDistanceM / raster.metersPerUnit
@@ -96,10 +102,15 @@ export function generateBuildingPlan(
     ? filterBuildingsNearRoads(raster, buildings, options.maxRoadDistanceM)
     : buildings
 
+  const cappedBuildings = options.maxBuildingCount != null
+    ? filteredBuildings.slice(0, options.maxBuildingCount)
+    : filteredBuildings
+
   return {
     candidates,
-    buildings: filteredBuildings,
+    buildings: cappedBuildings,
     acceptedBeforeRoadLimit: buildings.length,
+    buildingsAfterRoadLimit: filteredBuildings.length,
   }
 }
 

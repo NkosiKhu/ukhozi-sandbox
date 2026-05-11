@@ -90,6 +90,7 @@ type WorkerResponse =
 let tickTimer: number | null = null
 let simWorld: SimulationWorld | null = null
 let projectToWorld: ((position: GeoPosition) => { x: number; y: number; z: number }) | null = null
+const MAX_WORLD_BUILDINGS = 10_000
 
 const postPhase = (phase: string, elapsedMs: number, details?: Record<string, number>) => {
   self.postMessage({ type: 'phase', phase, elapsedMs, details } satisfies WorkerResponse)
@@ -178,10 +179,13 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     maxHeightM: controls.buildingMaxHeightM,
     minCenterDistanceM: controls.buildingMinCenterDistanceM,
     maxRoadDistanceM: 100,
+    maxBuildingCount: MAX_WORLD_BUILDINGS,
   }), (value) => ({
     candidates: value.candidates.length,
     acceptedBeforeRoadLimit: value.acceptedBeforeRoadLimit,
-    buildingsAfterRoadLimit: value.buildings.length,
+    buildingsAfterRoadLimit: value.buildingsAfterRoadLimit,
+    finalBuildings: value.buildings.length,
+    maxBuildingCount: MAX_WORLD_BUILDINGS,
   }))
 
   const roadGraph = timed('roadGraph', () => buildRoadGraph(roads, proj), (value) => ({
